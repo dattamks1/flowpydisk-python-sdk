@@ -7,7 +7,9 @@ release may break the API.
 
 ## [Unreleased]
 
-## [0.0.7] - 2026-11-30
+## [0.1.0] - 2026-11-30
+
+This is a minor bump (first 0.1.x release) because it adds a new `activity` namespace and changes retry behaviour: a POST is now retried when an `idempotency_key` is passed.
 
 ### Added
 
