@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 from flowpydisk import (
@@ -63,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
         if payload:
             self.wfile.write(payload)
 
-    do_GET = do_POST = do_PATCH = do_DELETE = _respond
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _respond
 
     def log_message(self, *a: object) -> None:
         """Silence. The default writes every request to stderr, which turns a
@@ -132,6 +133,15 @@ def test_a_picture_comes_back_as_its_bytes(client):
 def test_an_api_key_is_required():
     with pytest.raises(ValueError, match="api_key"):
         FlowpyDisk(api_key="")
+
+
+def test_a_missing_key_names_where_the_app_keeps_keys():
+    # The web app mints keys in Settings > Developer; there is no "API Keys"
+    # page to look for.
+    with pytest.raises(ValueError) as caught:
+        FlowpyDisk(api_key="")
+    assert "Settings > Developer" in str(caught.value)
+    assert "API Keys" not in str(caught.value)
 
 
 # -- the errors ------------------------------------------------------------
@@ -230,15 +240,63 @@ def test_a_get_retries_a_500_and_then_succeeds(client):
 
 
 def test_a_post_is_never_retried(client):
-    """A retried create is a duplicate row. This product has no idempotency
-    keys, so "the connection dropped" and "it was created and the response was
-    lost" are indistinguishable from the client - and one of those two answers
-    charges somebody twice."""
+    """A retried create is a duplicate row. Without an idempotency key, "the
+    connection dropped" and "it was created and the response was lost" are
+    indistinguishable from the client - and one of those two answers charges
+    somebody twice."""
     queue(500, {"detail": "boom"})
     queue(200, {"id": "1"})
     with pytest.raises(FlowpyDiskError):
         client.post("storage/files")
     assert len(SEEN) == 1
+
+
+def test_a_post_with_an_idempotency_key_sends_it_and_is_retried(client):
+    """4z217 G4: with a key the server makes the change once and replays its
+    reply, so the retry is safe, and every attempt carries the same key."""
+    queue(503, {"detail": "busy"})
+    queue(201, {"id": "1"})
+    assert client.storage.create_folders(json={"name": "a"}, idempotency_key="k-1") == {"id": "1"}
+    assert len(SEEN) == 2
+    assert [s["headers"].get("Idempotency-Key") for s in SEEN] == ["k-1", "k-1"]
+
+
+def test_a_generated_write_takes_idempotency_key(client):
+    queue(201, {"id": "1"})
+    client.storage.create_folders(json={"name": "a"}, idempotency_key="k-2")
+    assert SEEN[0]["headers"].get("Idempotency-Key") == "k-2"
+    assert SEEN[0]["path"] == "/api/v1/storage/folders"
+
+
+def test_a_generated_write_takes_if_match(client):
+    """M6943: no SDK call could send If-Match, so a careful write could not
+    refuse to overwrite a newer version. Every header in the spec is an
+    argument now, read from the spec."""
+    queue(200, {"id": "f-1"})
+    client.storage.update_content_files("f-1", json={}, if_match='"abc"')
+    assert SEEN[0]["headers"].get("If-Match") == '"abc"'
+    assert SEEN[0]["method"] == "PUT"
+
+
+def test_an_unset_header_argument_sends_no_header(client):
+    queue(200, {"id": "f-1"})
+    client.storage.update_content_files("f-1", json={})
+    assert "If-Match" not in SEEN[0]["headers"]
+    assert "Idempotency-Key" not in SEEN[0]["headers"]
+
+
+def test_no_method_sends_a_workspace_header():
+    """M3762 stands: the server ignores Workspace-Id for an API key, so no
+    generated method takes it (`generate.SKIPPED_HEADERS`)."""
+    import flowpydisk._generated.operations as operations
+
+    assert '"Workspace-Id"' not in Path(operations.__file__).read_text()
+
+
+def test_no_key_sends_no_header(client):
+    queue(201, {"id": "1"})
+    client.post("storage/folders", json={"name": "a"})
+    assert "Idempotency-Key" not in SEEN[0]["headers"]
 
 
 def test_a_400_is_not_retried(client):
