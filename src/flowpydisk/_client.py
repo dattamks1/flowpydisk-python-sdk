@@ -22,10 +22,13 @@ from .index import Index
 
 DEFAULT_BASE_URL = "https://app.flowpydisk.com"
 
-#: Verbs that may be retried. A retried POST is a duplicate row: this product
-#: has no idempotency keys, so "the connection dropped" and "it was created and
-#: the response was lost" are indistinguishable from here. DELETE is in because
-#: deleting twice is the same state as deleting once; POST never is.
+#: Verbs that may be retried without a key. A retried POST is a duplicate row,
+#: because "the connection dropped" and "it was created and the response was
+#: lost" are indistinguishable from here. DELETE is in because deleting twice
+#: is the same state as deleting once. *Updated 2026-11-27 (4z217 G4):* a call
+#: that sends an ``Idempotency-Key`` header (a generated write's
+#: ``idempotency_key=``) is retried whatever its verb, because the server then
+#: makes the change once and replays its first reply to the retry.
 RETRYABLE_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE"})
 
 #: 5xx and 429 only. A 4xx will be refused identically however many times it is
@@ -71,7 +74,7 @@ class FlowpyDisk:
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Accept": "application/json",
-            "User-Agent": "flowpydisk-python/0.0.6",
+            "User-Agent": "flowpydisk-python/0.0.7",
         }
         self._http = httpx.Client(headers=headers, timeout=timeout, transport=transport)
         # One attribute per tag in the spec: client.storage, client.tables, …
@@ -113,7 +116,12 @@ class FlowpyDisk:
         """
         url = urljoin(self.base_url, f"api/v1/{path.lstrip('/')}")
         method = method.upper()
-        attempts = self.retries + 1 if method in RETRYABLE_METHODS else 1
+        # A generated method passes every header argument, set or not.
+        headers = {k: v for k, v in (kw.pop("headers", None) or {}).items() if v is not None}
+        if headers:
+            kw["headers"] = headers
+        keyed = bool(headers.get("Idempotency-Key"))
+        attempts = self.retries + 1 if keyed or method in RETRYABLE_METHODS else 1
 
         last: httpx.Response | None = None
         for attempt in range(attempts):

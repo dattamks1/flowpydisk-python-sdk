@@ -7,6 +7,18 @@ release may break the API.
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-11-30
+
+### Added
+
+- Operations from the API as of 2026-11-30 (759 in all), among them a new `activity` namespace (`activity.list_activity()`), duplicate and archive-job reads for files, `storage.extract_files()`, `storage.create_zip()`, batch uploads (`create_batch()`, `complete_batch()`), booking page questions, awaiting-reply mail, tags, and workspace avatars.
+- Every generated write takes `idempotency_key=`, sent as the `Idempotency-Key` header. A call with a key is retried on 429 and 5xx whatever its verb, and every attempt carries the same key.
+- Every header the API documents is a keyword argument, for example `if_match=` on a file content update, so a write can refuse to overwrite a newer version. A header left unset is not sent.
+
+### Changed
+
+- The missing-key message points to Settings > Developer.
+
 ## [0.0.6] - 2026-11-22
 
 ### Added

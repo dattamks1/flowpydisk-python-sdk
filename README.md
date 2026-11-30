@@ -147,8 +147,9 @@ except FlowpyDiskError as e:
 Requests are limited per minute by plan. Over the limit the API answers 429
 with a `Retry-After` header, and the SDK raises `Throttled` with
 `e.retry_after` in seconds. GET, HEAD, PUT and DELETE are retried
-automatically on 429 and 5xx (twice by default, set `retries=`). POST is never
-retried, so a create is never sent twice.
+automatically on 429 and 5xx (twice by default, set `retries=`). POST is not
+retried unless you pass an `idempotency_key=`: the server then makes the change
+once and replays its first reply, so a retry never creates a second row.
 
 ## API reference
 
