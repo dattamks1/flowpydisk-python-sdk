@@ -7,6 +7,14 @@ release may break the API.
 
 ## [Unreleased]
 
+## [0.1.02] - 2026-12-09
+
+PyPI lists this release as 0.1.2 (it drops the leading zero).
+
+### Fixed
+
+- The `User-Agent` header and `flowpydisk.__version__` report the released version. 0.1.01 sent `flowpydisk-python/0.0.2`.
+
 ## [0.1.01] - 2026-12-09
 
 PyPI lists this release as 0.1.1 (it drops the leading zero).
