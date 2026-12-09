@@ -7,6 +7,19 @@ release may break the API.
 
 ## [Unreleased]
 
+## [0.1.01] - 2026-12-09
+
+PyPI lists this release as 0.1.1 (it drops the leading zero).
+
+### Changed
+
+- **Breaking:** the seven redirect operations (the storage raw file, project and chat attachment content, two canvas images, the public meet card and the admin support attachment) return `{"download_url": ...}` instead of `None`. The redirect is not followed. A redirect with no `Location` raises `FlowpyDiskError`. A 304 still returns `None`.
+
+### Added
+
+- 43 operations from the API as of 2026-12-09, among them the `memory` namespace (memories, history, supersede, retract, restore, search, import and export), the `projects` namespace (projects, members, statuses, access requests, tasks, comments and attachments), and `nudge_awaiting_reply` for mail.
+- `index.py` documents the `facts` readiness of an item (`state`, `passages_total`, `passages_read`).
+
 ## [0.1.0] - 2026-11-30
 
 This is a minor bump (first 0.1.x release) because it adds a new `activity` namespace and changes retry behaviour: a POST is now retried when an `idempotency_key` is passed.

@@ -11,6 +11,11 @@ until its owner asks. List them with
 
 Exactly one selector. Indexing is a platform cost: nothing is charged. The
 generated ``client.knowledge.create_release(json=...)`` is the same call.
+
+Whether an item's facts are ready (M8218): ``client.knowledge.get_index("file",
+file_id)["facts"]`` is ``{state, passages_total, passages_read}``, state
+``off``, ``pending`` or ``done``. More states may be added later, and an
+unknown one is not finished.
 """
 
 from __future__ import annotations

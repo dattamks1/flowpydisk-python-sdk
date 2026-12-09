@@ -35,6 +35,11 @@ RETRYABLE_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE"})
 #: sent, and retrying it just makes the caller wait to see their own mistake.
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 
+#: Replies that point somewhere else, the set MCP's
+#: `get_project_attachment_download_url` reads. 304 is not here: it answers
+#: `If-None-Match` and keeps its empty-body None.
+REDIRECT_STATUS = frozenset({301, 302, 303, 307, 308})
+
 DEFAULT_RETRIES = 2
 DEFAULT_TIMEOUT = 30.0
 
@@ -74,7 +79,7 @@ class FlowpyDisk:
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Accept": "application/json",
-            "User-Agent": "flowpydisk-python/0.1.0",
+            "User-Agent": "flowpydisk-python/0.0.2",
         }
         self._http = httpx.Client(headers=headers, timeout=timeout, transport=transport)
         # One attribute per tag in the spec: client.storage, client.tables, …
@@ -134,13 +139,9 @@ class FlowpyDisk:
         assert last is not None  # noqa: S101 - the loop runs at least once
         if last.status_code >= 400:
             self._raise(last)
-        if last.status_code == 204 or not last.content:
-            return None
-        # A picture the API streams (the marketplace preview's pages, reduced
-        # images and posters, M1008) is its bytes, not JSON.
-        if last.headers.get("content-type", "").startswith("image/"):
-            return last.content
-        return last.json()
+        if last.status_code in REDIRECT_STATUS:
+            return _redirect(last)
+        return _decode(last)
 
     def get(self, path: str, **kw: Any) -> Any:
         return self.request("GET", path, **kw)
@@ -246,6 +247,53 @@ def _readable(detail: Any) -> str:
     if isinstance(detail, dict):
         return "; ".join(f"{field}: {_readable(problem)}" for field, problem in detail.items() if problem)
     return str(detail)
+
+
+#: Media types that are text although they are not `text/*`: JSON Lines, one
+#: JSON document per line (`memory.list_export()`, M8031).
+_TEXT_TYPES = frozenset({"application/x-ndjson", "application/jsonl"})
+
+
+def _decode(response: httpx.Response) -> Any:
+    """The body of a successful reply, in the shape its Content-Type names.
+
+    - no body, or 204: None
+    - JSON (`application/json`, any `+json` type, or no type named): decoded
+    - `text/*` and JSON Lines: the text, as sent (CSV, Markdown, M8031)
+    - anything else, `image/*` included (M1008): the bytes, exactly as sent
+
+    Decoding every body as JSON is what made the CSV, Markdown and JSON Lines
+    downloads raise.
+    """
+    if response.status_code == 204 or not response.content:
+        return None
+    media = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if not media or media == "application/json" or media.endswith("+json"):
+        return response.json()
+    if media.startswith("text/") or media in _TEXT_TYPES:
+        return response.text
+    return response.content
+
+
+def _redirect(response: httpx.Response) -> dict:
+    """A redirect's target, handed back rather than followed (M8299).
+
+    Seven operations answer 302 to a presigned link (a file's raw bytes, a
+    project or chat attachment, canvas images, ...). Returned as
+    ``{"download_url": <Location>}``, the shape MCP's
+    `get_project_attachment_download_url` returns. Not followed: the caller
+    decides whether to fetch the bytes, and a presigned link must not be sent
+    this client's Bearer header. A redirect with no ``Location`` is a broken
+    reply and is raised, because None would read as "nothing there".
+    """
+    location = response.headers.get("Location")
+    if location:
+        return {"download_url": location}
+    raise FlowpyDiskError(
+        f"HTTP {response.status_code} redirect without a Location header",
+        status=response.status_code,
+        response=response,
+    )
 
 
 def _retry_after(response: httpx.Response) -> float | None:

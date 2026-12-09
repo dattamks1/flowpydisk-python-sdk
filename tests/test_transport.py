@@ -57,7 +57,9 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in headers.items():
             self.send_header(k.replace("_", "-"), v)
         if payload:
-            if not binary:
+            # A queued Content-Type is the answer's own; a JSON default is only
+            # for a JSON body the test did not type. Sending both is two headers.
+            if not binary and not any(k.lower() == "content_type" for k in headers):
                 self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -128,6 +130,105 @@ def test_a_picture_comes_back_as_its_bytes(client):
     jpeg = b"\xff\xd8\xff\xe0" + b"0" * 32
     queue(200, jpeg, Content_Type="image/jpeg")
     assert client.get("market/files/abc/preview/image") == jpeg
+
+
+def test_json_comes_back_decoded_whatever_the_charset(client):
+    queue(200, {"ok": True}, Content_Type="application/json; charset=utf-8")
+    assert client.get("storage/files") == {"ok": True}
+
+
+def test_a_structured_json_type_is_decoded(client):
+    """`application/vnd.*+json` and friends carry JSON, whatever the subtype."""
+    queue(200, {"ok": True}, Content_Type="application/vnd.flowpydisk.thing+json")
+    assert client.get("storage/files") == {"ok": True}
+
+
+def test_a_body_with_no_content_type_is_still_decoded_as_json(client):
+    """Today's behaviour for a reply that names no type, kept as it was."""
+    queue(200, b'{"ok": true}')
+    assert client.get("storage/files") == {"ok": True}
+
+
+def test_json_lines_come_back_as_text_not_decoded(client):
+    """M8031: `memory.list_export()` answers one JSON document per line. Decoding
+    it as one document raised, so the generated method could not be used."""
+    lines = b'{"id": "a"}\n{"id": "b"}\n'
+    queue(200, lines, Content_Type="application/x-ndjson")
+    assert client.get("memory/export") == '{"id": "a"}\n{"id": "b"}\n'
+
+
+def test_jsonl_as_a_media_type_comes_back_as_text(client):
+    queue(200, b'{"id": "a"}\n', Content_Type="application/jsonl")
+    assert client.get("memory/export") == '{"id": "a"}\n'
+
+
+def test_csv_comes_back_as_text(client):
+    """The tables export and its CSV download (M8031)."""
+    queue(200, "name,qty\ncafé,2\n".encode(), Content_Type="text/csv; charset=utf-8")
+    assert client.get("tables/export") == "name,qty\ncafé,2\n"
+
+
+def test_markdown_comes_back_as_text(client):
+    queue(200, b"# Title\n\nBody\n", Content_Type="text/markdown")
+    assert client.get("drafts/download") == "# Title\n\nBody\n"
+
+
+def test_any_other_type_comes_back_as_its_bytes(client):
+    """Not JSON and not text: a zip, a PDF, a stream nobody named. Bytes, so the
+    caller gets the file exactly as it was sent."""
+    blob = b"PK\x03\x04\x00\x01binary"
+    queue(200, blob, Content_Type="application/octet-stream")
+    assert client.get("storage/files/abc/raw") == blob
+
+
+def test_a_zip_comes_back_as_its_bytes(client):
+    blob = b"PK\x03\x04zip-body"
+    queue(200, blob, Content_Type="application/zip")
+    assert client.get("storage/folders/abc/zip") == blob
+
+
+def test_an_empty_text_body_is_none_as_an_empty_body_always_is(client):
+    queue(200, None, Content_Type="text/csv")
+    assert client.get("tables/export") is None
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_a_redirect_hands_back_its_location_as_download_url(client, status):
+    """M8299: seven operations answer 302 to a presigned link. The client never
+    read the Location, so every one of them returned None. The shape is MCP's
+    `get_project_attachment_download_url`: `{"download_url": <Location>}`."""
+    queue(status, None, Location="https://r2.example/obj?sig=1")
+    assert client.get("projects/attachments/abc/content") == {"download_url": "https://r2.example/obj?sig=1"}
+
+
+def test_a_redirect_is_not_followed(client):
+    """The link is handed back, not fetched: following it would download the
+    file's bytes, and a presigned link must not carry our Bearer header."""
+    queue(302, None, Location="/elsewhere")
+    assert client.get("storage/files/abc/raw") == {"download_url": "/elsewhere"}
+    assert [s["path"] for s in SEEN] == ["/api/v1/storage/files/abc/raw"]
+
+
+def test_a_generated_redirect_operation_returns_the_link(client):
+    """The generated method, end to end: it returned None before M8299."""
+    queue(302, None, Location="https://r2.example/att")
+    assert client.projects.get_content_attachments("abc") == {"download_url": "https://r2.example/att"}
+
+
+def test_a_redirect_without_a_location_is_raised_not_returned_as_none(client):
+    """A redirect with nowhere to go is a broken reply. None would read as
+    "nothing there", which is the silent failure M8299 was about."""
+    queue(302, None)
+    with pytest.raises(FlowpyDiskError, match="Location") as exc:
+        client.get("projects/attachments/abc/content")
+    assert exc.value.status == 302
+
+
+def test_not_modified_is_still_none(client):
+    """304 is the reply to `If-None-Match` (`banners.list_banners`), not a
+    redirect, and keeps the empty-body answer it always had."""
+    queue(304, None)
+    assert client.get("banners") is None
 
 
 def test_an_api_key_is_required():
