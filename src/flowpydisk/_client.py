@@ -17,6 +17,7 @@ import httpx
 
 from ._errors import BY_STATUS, FlowpyDiskError, Throttled
 from ._generated.operations import ALIASES, NAMESPACES
+from ._version import __version__
 from .files import Files
 from .index import Index
 
@@ -79,7 +80,7 @@ class FlowpyDisk:
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Accept": "application/json",
-            "User-Agent": "flowpydisk-python/0.0.2",
+            "User-Agent": f"flowpydisk-python/{__version__}",
         }
         self._http = httpx.Client(headers=headers, timeout=timeout, transport=transport)
         # One attribute per tag in the spec: client.storage, client.tables, …

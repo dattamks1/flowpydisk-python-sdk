@@ -27,11 +27,10 @@ from ._errors import (
     NotFound,
     Throttled,
 )
+from ._version import __version__
 from .files import Files
 from .inbound_webhooks import sign_inbound_webhook
 from .webhooks import SIGNATURE_HEADER, verify_webhook
-
-__version__ = "0.1.01"
 
 __all__ = [
     "DEFAULT_BASE_URL",

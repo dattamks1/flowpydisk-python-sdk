@@ -471,3 +471,31 @@ def test_an_empty_body_falls_back_to_the_status(client):
         client.get("storage/files/does-not-exist")
     assert caught.value.code is None
     assert "Not Found" in str(caught.value)
+
+
+# --- one version, everywhere (M8360) -----------------------------------------
+
+
+def test_the_user_agent_carries_the_package_version():
+    import flowpydisk
+    import httpx
+
+    seen = {}
+
+    def handler(request):
+        seen["ua"] = request.headers["User-Agent"]
+        return httpx.Response(200, json={})
+
+    with flowpydisk.FlowpyDisk(api_key="fd_x", transport=httpx.MockTransport(handler)) as client:
+        client.request("GET", "whoami")
+    assert seen["ua"] == f"flowpydisk-python/{flowpydisk.__version__}"
+
+
+def test_the_package_version_is_the_pyproject_version():
+    import tomllib
+    from pathlib import Path
+
+    import flowpydisk
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    assert flowpydisk.__version__ == tomllib.loads(pyproject.read_text())["project"]["version"]
