@@ -108,11 +108,84 @@ BY_STATUS: dict[int, type[FlowpyDiskError]] = {
     429: Throttled,
 }
 
+
+# -- The data API's codes (docs/api/data-openapi.yaml) -----------------------
+#
+# Each subclasses the class its status already raised, so an `except AuthError`
+# or `except LimitExceeded` written before these existed keeps catching them.
+# Only `Data` maps by code; the app client's status mapping is unchanged.
+
+
+class InvalidCredentials(AuthError):
+    """401 `invalid_credentials`: no key, or one that is not valid."""
+
+
+class Forbidden(AuthError):
+    """403 `forbidden`: a read-only key on a write, or a key limited to some
+    workspaces creating one."""
+
+
+class CapabilityOff(AuthError):
+    """403 `capability_off`: the plan does not include records."""
+
+
+class OutOfCredits(LimitExceeded):
+    """402 `out_of_credits`: the account's credits are at zero, so AI work is refused. Reads, writes and
+    deletes keep working. Buy credits in the developer console."""
+
+
+class WorkspaceLimit(LimitExceeded):
+    """409 `workspace_limit`: the account's workspace limit is reached."""
+
+
+class RecordTooLarge(LimitExceeded):
+    """413 `record_too_large`."""
+
+
+class CollectionModeConflict(FlowpyDiskError):
+    """409 `collection_mode_conflict`: the collection is in the other mode."""
+
+
+class ExternalRefTaken(FlowpyDiskError):
+    """409 `external_ref_taken`."""
+
+
+class VersionConflict(FlowpyDiskError):
+    """409 `version_conflict`. ``current`` is the stored record, or None."""
+
+    def __init__(self, message: str, *, current: Any = None, **kw: Any) -> None:
+        super().__init__(message, **kw)
+        self.current = current
+
+
+#: Data API ``code`` -> class. Unknown codes fall back to the status mapping.
+BY_DATA_CODE: dict[str, type[FlowpyDiskError]] = {
+    "invalid_credentials": InvalidCredentials,
+    "forbidden": Forbidden,
+    "capability_off": CapabilityOff,
+    "out_of_credits": OutOfCredits,
+    "workspace_limit": WorkspaceLimit,
+    "record_too_large": RecordTooLarge,
+    "collection_mode_conflict": CollectionModeConflict,
+    "external_ref_taken": ExternalRefTaken,
+    "version_conflict": VersionConflict,
+}
+
 __all__ = [
+    "BY_DATA_CODE",
     "AuthError",
+    "CapabilityOff",
+    "CollectionModeConflict",
+    "ExternalRefTaken",
     "FlowpyDiskError",
+    "Forbidden",
+    "InvalidCredentials",
     "InvalidRequest",
     "LimitExceeded",
     "NotFound",
+    "OutOfCredits",
+    "RecordTooLarge",
     "Throttled",
+    "VersionConflict",
+    "WorkspaceLimit",
 ]

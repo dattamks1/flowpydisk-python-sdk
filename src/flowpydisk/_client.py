@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, Self
 from urllib.parse import urljoin
 
 import httpx
 
-from ._errors import BY_STATUS, FlowpyDiskError, Throttled
+from ._errors import BY_STATUS, FlowpyDiskError, Throttled, VersionConflict
 from ._generated.operations import ALIASES, NAMESPACES
 from ._version import __version__
 from .files import Files
@@ -45,36 +45,25 @@ DEFAULT_RETRIES = 2
 DEFAULT_TIMEOUT = 30.0
 
 
-class FlowpyDisk:
-    """A client for the one space its API key was made in.
+class _HttpClient:
+    """Transport shared by `FlowpyDisk` (the app API) and `Data` (the data API):
+    auth, retries, pagination, error raising. Knows no endpoint."""
 
-        client = FlowpyDisk(api_key="fd_…")
-
-    A key acts in its own space and nowhere else: a key made in your personal
-    space acts there, a key made in a workspace acts in that workspace. To act
-    in a workspace, mint a key in that workspace (Settings > Developer).
-
-    There is no ``workspace`` argument (removed 2026-11-10, M3762). It sent a
-    ``Workspace-Id`` header, and the server ignores that header for every API
-    key, so a caller who passed it was told they acted in a workspace while
-    acting in the key's own space.
-
-    **There is no session-cookie mode**, and the absence is a decision rather
-    than an omission - see SDK_PLAN §3. A program authenticates with an API key
-    minted in Settings.
-    """
+    #: Joined onto ``base_url`` before every path.
+    _PATH_PREFIX = ""
+    _MISSING_KEY = "api_key is required."
 
     def __init__(
         self,
         api_key: str,
         *,
-        base_url: str = DEFAULT_BASE_URL,
+        base_url: str,
         timeout: float = DEFAULT_TIMEOUT,
         retries: int = DEFAULT_RETRIES,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         if not api_key:
-            raise ValueError("api_key is required. Mint one in Settings > Developer.")
+            raise ValueError(self._MISSING_KEY)
         self.base_url = base_url.rstrip("/") + "/"
         self.retries = retries
         headers = {
@@ -83,30 +72,13 @@ class FlowpyDisk:
             "User-Agent": f"flowpydisk-python/{__version__}",
         }
         self._http = httpx.Client(headers=headers, timeout=timeout, transport=transport)
-        # One attribute per tag in the spec: client.storage, client.tables, …
-        # Built from the generated map rather than written out, so a new tag
-        # arrives with the regeneration and no edit here - which is the whole
-        # point of the layer being generated.
-        for attr, cls in NAMESPACES.items():
-            setattr(self, attr, cls(self))
-        # A renamed tag keeps its older name as the same object, so
-        # `client.ai_units is client.credits` (M4030). No warning: the older
-        # name is promised, and the README says which one is current.
-        for older, now in ALIASES.items():
-            setattr(self, older, getattr(self, now))
-        # The hand-written layer, over the top. `files` deliberately SHADOWS
-        # nothing: the generated storage namespace keeps every endpoint, and
-        # this adds the one call that is several endpoints (SDK_PLAN §4).
-        self.files = Files(self)
-        # "Index this file" for held files, one selector at a time (P7).
-        self.index = Index(self)
 
     # -- lifecycle ---------------------------------------------------------
 
     def close(self) -> None:
         self._http.close()
 
-    def __enter__(self) -> FlowpyDisk:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -120,7 +92,7 @@ class FlowpyDisk:
         ``path`` is relative to the API root (``storage/files``), so a
         generated operation never has to know the deployment's hostname.
         """
-        url = urljoin(self.base_url, f"api/v1/{path.lstrip('/')}")
+        url = urljoin(self.base_url, f"{self._PATH_PREFIX}{path.lstrip('/')}")
         method = method.upper()
         # A generated method passes every header argument, set or not.
         headers = {k: v for k, v in (kw.pop("headers", None) or {}).items() if v is not None}
@@ -133,7 +105,7 @@ class FlowpyDisk:
         for attempt in range(attempts):
             response = self._http.request(method, url, **kw)
             last = response
-            if response.status_code not in RETRYABLE_STATUS or attempt == attempts - 1:
+            if not self._retryable(response) or attempt == attempts - 1:
                 break
             time.sleep(_backoff(response, attempt))
 
@@ -193,6 +165,12 @@ class FlowpyDisk:
                 return
             offset += limit
 
+    def _retryable(self, response: httpx.Response) -> bool:
+        return response.status_code in RETRYABLE_STATUS
+
+    def _error_class(self, status: int, code: str | None) -> type[FlowpyDiskError]:
+        return BY_STATUS.get(status, FlowpyDiskError)
+
     # -- errors ------------------------------------------------------------
 
     def _raise(self, response: httpx.Response) -> None:
@@ -210,7 +188,7 @@ class FlowpyDisk:
             detail = body.get("detail", body.get("error", body))
 
         message = _readable(detail) or response.reason_phrase or f"HTTP {response.status_code}"
-        cls = BY_STATUS.get(response.status_code, FlowpyDiskError)
+        cls = self._error_class(response.status_code, code)
 
         kw: dict[str, Any] = {
             "status": response.status_code,
@@ -220,7 +198,60 @@ class FlowpyDisk:
         }
         if cls is Throttled:
             raise Throttled(message, retry_after=_retry_after(response), **kw)
+        if cls is VersionConflict:
+            kw["current"] = body.get("current") if isinstance(body, dict) else None
         raise cls(message, **kw)
+
+
+class FlowpyDisk(_HttpClient):
+    """A client for the one space its API key was made in.
+
+        client = FlowpyDisk(api_key="fd_…")
+
+    A key acts in its own space and nowhere else: a key made in your personal
+    space acts there, a key made in a workspace acts in that workspace. To act
+    in a workspace, mint a key in that workspace (Settings > Developer).
+
+    There is no ``workspace`` argument (removed 2026-11-10, M3762). It sent a
+    ``Workspace-Id`` header, and the server ignores that header for every API
+    key, so a caller who passed it was told they acted in a workspace while
+    acting in the key's own space.
+
+    **There is no session-cookie mode**, and the absence is a decision rather
+    than an omission - see SDK_PLAN §3. A program authenticates with an API key
+    minted in Settings.
+    """
+
+    _PATH_PREFIX = "api/v1/"
+    _MISSING_KEY = "api_key is required. Mint one in Settings > Developer."
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str = DEFAULT_BASE_URL,
+        timeout: float = DEFAULT_TIMEOUT,
+        retries: int = DEFAULT_RETRIES,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        super().__init__(api_key, base_url=base_url, timeout=timeout, retries=retries, transport=transport)
+        # One attribute per tag in the spec: client.storage, client.tables, …
+        # Built from the generated map rather than written out, so a new tag
+        # arrives with the regeneration and no edit here - which is the whole
+        # point of the layer being generated.
+        for attr, cls in NAMESPACES.items():
+            setattr(self, attr, cls(self))
+        # A renamed tag keeps its older name as the same object, so
+        # `client.ai_units is client.credits` (M4030). No warning: the older
+        # name is promised, and the README says which one is current.
+        for older, now in ALIASES.items():
+            setattr(self, older, getattr(self, now))
+        # The hand-written layer, over the top. `files` deliberately SHADOWS
+        # nothing: the generated storage namespace keeps every endpoint, and
+        # this adds the one call that is several endpoints (SDK_PLAN §4).
+        self.files = Files(self)
+        # "Index this file" for held files, one selector at a time (P7).
+        self.index = Index(self)
 
 
 def _readable(detail: Any) -> str:

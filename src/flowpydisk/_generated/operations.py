@@ -1,6 +1,6 @@
 """Generated from the FlowpyDisk OpenAPI spec. DO NOT EDIT.
 
-801 operations across 37 namespaces.
+825 operations across 37 namespaces.
 
 The generator lives in the FlowpyDisk source repo, and a test there fails
 if this file and the spec disagree. Changes here are made by regenerating,
@@ -20,7 +20,7 @@ class _Namespace:
 
 
 class AccountOps(_Namespace):
-    """11 operations."""
+    """12 operations."""
 
     def create_consent(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
         """Record ToS/policy acceptance
@@ -53,6 +53,13 @@ class AccountOps(_Namespace):
         ``GET /auth/account/settings``
         """
         return self._c.request("GET", "auth/account/settings", params=params)
+
+    def list_summary(self, **params: Any) -> Any:
+        """The counts the Settings screen draws, in one read
+
+        ``GET /auth/account/summary``
+        """
+        return self._c.request("GET", "auth/account/summary", params=params)
 
     def list_username(self, **params: Any) -> Any:
         """Your username and when you may change it
@@ -120,7 +127,7 @@ class ActivityOps(_Namespace):
 
 
 class AuthOps(_Namespace):
-    """45 operations."""
+    """46 operations."""
 
     def list_challenge(self, **params: Any) -> Any:
         """How to sign in to THIS deployment
@@ -433,6 +440,13 @@ class AuthOps(_Namespace):
             headers={"Idempotency-Key": idempotency_key},
             params=params,
         )
+
+    def list_data_grants(self, **params: Any) -> Any:
+        """Apps connected to my developer data (B6d)
+
+        ``GET /connectors/data-grants``
+        """
+        return self._c.request("GET", "connectors/data-grants", params=params)
 
     def list_sessions(self, **params: Any) -> Any:
         """Apps connected to this account
@@ -760,7 +774,7 @@ class BillingOps(_Namespace):
 
 
 class BookingOps(_Namespace):
-    """22 operations."""
+    """23 operations."""
 
     def list_booking_pages(self, **params: Any) -> Any:
         """List your booking pages
@@ -777,6 +791,13 @@ class BookingOps(_Namespace):
         return self._c.request(
             "POST", "booking-pages", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
         )
+
+    def list_bookings(self, **params: Any) -> Any:
+        """Every booking on every booking page you manage
+
+        ``GET /booking-pages/bookings``
+        """
+        return self._c.request("GET", "booking-pages/bookings", params=params)
 
     def delete_booking_pages(
         self, page_id: str, *, approval_id: str | None = None, idempotency_key: str | None = None, **params: Any
@@ -1076,7 +1097,7 @@ class BookingOps(_Namespace):
 
 
 class CalendarOps(_Namespace):
-    """16 operations."""
+    """17 operations."""
 
     def list_calendar(self, **params: Any) -> Any:
         """The calendar view - events plus anything else dated
@@ -1153,6 +1174,21 @@ class CalendarOps(_Namespace):
         return self._c.request(
             "POST",
             f"calendar/events/{event_id}/forward",
+            json=json,
+            headers={"Idempotency-Key": idempotency_key},
+            params=params,
+        )
+
+    def invite_answer_events(
+        self, event_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
+        """Answer the mailed invitation behind an event
+
+        ``POST /calendar/events/{event_id}/invite-answer``
+        """
+        return self._c.request(
+            "POST",
+            f"calendar/events/{event_id}/invite-answer",
             json=json,
             headers={"Idempotency-Key": idempotency_key},
             params=params,
@@ -1269,7 +1305,7 @@ class CalendarOps(_Namespace):
 
 
 class CanvasOps(_Namespace):
-    """35 operations."""
+    """36 operations."""
 
     def list_canvas(self, **params: Any) -> Any:
         """List boards
@@ -1576,6 +1612,21 @@ class CanvasOps(_Namespace):
             params=params,
         )
 
+    def restore_empty(
+        self, canvas_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
+        """Undo emptying a board
+
+        ``POST /canvas/{canvas_id}/empty/restore``
+        """
+        return self._c.request(
+            "POST",
+            f"canvas/{canvas_id}/empty/restore",
+            json=json,
+            headers={"Idempotency-Key": idempotency_key},
+            params=params,
+        )
+
     def group_canvas(
         self, canvas_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
     ) -> Any:
@@ -1675,7 +1726,7 @@ class CanvasOps(_Namespace):
 
 
 class CollabOps(_Namespace):
-    """148 operations."""
+    """152 operations."""
 
     def create_messages(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
         """An app writes to its person
@@ -1692,6 +1743,20 @@ class CollabOps(_Namespace):
         ``GET /collab/attachments/{attachment_id}/content``
         """
         return self._c.request("GET", f"collab/attachments/{attachment_id}/content", params=params)
+
+    def get_pages_attachments(self, attachment_id: str, **params: Any) -> Any:
+        """A posted office file's pages, as pictures
+
+        ``GET /collab/attachments/{attachment_id}/pages``
+        """
+        return self._c.request("GET", f"collab/attachments/{attachment_id}/pages", params=params)
+
+    def get_pages(self, attachment_id: str, number: str, **params: Any) -> Any:
+        """One drawn page of a posted office file, as a WebP
+
+        ``GET /collab/attachments/{attachment_id}/pages/{number}``
+        """
+        return self._c.request("GET", f"collab/attachments/{attachment_id}/pages/{number}", params=params)
 
     def get_position_attachments(self, attachment_id: str, **params: Any) -> Any:
         """Where you were in this video or audio file, posted in a conversation you are in
@@ -1714,6 +1779,13 @@ class CollabOps(_Namespace):
             headers={"Idempotency-Key": idempotency_key},
             params=params,
         )
+
+    def get_preview_attachments(self, attachment_id: str, **params: Any) -> Any:
+        """Read a posted Word document in the app
+
+        ``GET /collab/attachments/{attachment_id}/preview``
+        """
+        return self._c.request("GET", f"collab/attachments/{attachment_id}/preview", params=params)
 
     def save_attachments(
         self, attachment_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
@@ -3209,6 +3281,21 @@ class CollabOps(_Namespace):
         ``GET /collab/messages/{message_id}/replies``
         """
         return self._c.request("GET", f"collab/messages/{message_id}/replies", params=params)
+
+    def support_status_messages(
+        self, message_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
+        """Resolve or reopen a support chat from its thread
+
+        ``POST /collab/messages/{message_id}/support-status``
+        """
+        return self._c.request(
+            "POST",
+            f"collab/messages/{message_id}/support-status",
+            json=json,
+            headers={"Idempotency-Key": idempotency_key},
+            params=params,
+        )
 
     def list_mutes(self, **params: Any) -> Any:
         """People you muted
@@ -4890,7 +4977,7 @@ class MemoryOps(_Namespace):
         )
 
     def create_search(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
-        """Search facts by keyword or by meaning
+        """Search facts by keyword or by meaning, or facts and passages within a token budget
 
         ``POST /memories/search``
         """
@@ -5104,7 +5191,7 @@ class OpsOps(_Namespace):
 
 
 class ProjectsOps(_Namespace):
-    """30 operations."""
+    """45 operations."""
 
     def list_projects(self, **params: Any) -> Any:
         """List projects
@@ -5171,6 +5258,13 @@ class ProjectsOps(_Namespace):
             params=params,
         )
 
+    def list_my_work(self, **params: Any) -> Any:
+        """My work
+
+        ``GET /projects/my-work/``
+        """
+        return self._c.request("GET", "projects/my-work/", params=params)
+
     def delete_tasks(
         self, task_id: str, *, approval_id: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> Any:
@@ -5210,6 +5304,42 @@ class ProjectsOps(_Namespace):
             f"projects/tasks/{task_id}/",
             json=json,
             headers={"Idempotency-Key": idempotency_key, "If-Match": if_match},
+            params=params,
+        )
+
+    def get_activity_tasks(self, task_id: str, **params: Any) -> Any:
+        """A task's history
+
+        ``GET /projects/tasks/{task_id}/activity/``
+        """
+        return self._c.request("GET", f"projects/tasks/{task_id}/activity/", params=params)
+
+    def blockers_tasks(
+        self, task_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
+        """Mark a task blocked by another
+
+        ``POST /projects/tasks/{task_id}/blockers/``
+        """
+        return self._c.request(
+            "POST",
+            f"projects/tasks/{task_id}/blockers/",
+            json=json,
+            headers={"Idempotency-Key": idempotency_key},
+            params=params,
+        )
+
+    def delete_blockers(
+        self, task_id: str, blocker_id: str, *, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
+        """Remove a blocked-by link
+
+        ``DELETE /projects/tasks/{task_id}/blockers/{blocker_id}/``
+        """
+        return self._c.request(
+            "DELETE",
+            f"projects/tasks/{task_id}/blockers/{blocker_id}/",
+            headers={"Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -5259,6 +5389,53 @@ class ProjectsOps(_Namespace):
         return self._c.request(
             "PATCH",
             f"projects/tasks/{task_id}/comments/{comment_id}/",
+            json=json,
+            headers={"Idempotency-Key": idempotency_key},
+            params=params,
+        )
+
+    def list_templates(self, **params: Any) -> Any:
+        """List project templates
+
+        ``GET /projects/templates/``
+        """
+        return self._c.request("GET", "projects/templates/", params=params)
+
+    def create_templates(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
+        """Save a project as a template
+
+        ``POST /projects/templates/``
+        """
+        return self._c.request(
+            "POST", "projects/templates/", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
+        )
+
+    def delete_templates(self, template_id: str, *, idempotency_key: str | None = None, **params: Any) -> Any:
+        """Delete a project template for good
+
+        ``DELETE /projects/templates/{template_id}/``
+        """
+        return self._c.request(
+            "DELETE", f"projects/templates/{template_id}/", headers={"Idempotency-Key": idempotency_key}, params=params
+        )
+
+    def get_templates(self, template_id: str, **params: Any) -> Any:
+        """Read a project template
+
+        ``GET /projects/templates/{template_id}/``
+        """
+        return self._c.request("GET", f"projects/templates/{template_id}/", params=params)
+
+    def update_templates(
+        self, template_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
+        """Rename a project template
+
+        ``PATCH /projects/templates/{template_id}/``
+        """
+        return self._c.request(
+            "PATCH",
+            f"projects/templates/{template_id}/",
             json=json,
             headers={"Idempotency-Key": idempotency_key},
             params=params,
@@ -5343,6 +5520,13 @@ class ProjectsOps(_Namespace):
             params=params,
         )
 
+    def get_activity_projects(self, project_id: str, **params: Any) -> Any:
+        """The project's activity feed
+
+        ``GET /projects/{project_id}/activity/``
+        """
+        return self._c.request("GET", f"projects/{project_id}/activity/", params=params)
+
     def get_files_projects(self, project_id: str, **params: Any) -> Any:
         """List a project's files
 
@@ -5396,6 +5580,64 @@ class ProjectsOps(_Namespace):
         return self._c.request(
             "PATCH",
             f"projects/{project_id}/members/{user_id}/",
+            json=json,
+            headers={"Idempotency-Key": idempotency_key},
+            params=params,
+        )
+
+    def get_milestones_projects(self, project_id: str, **params: Any) -> Any:
+        """List a project's milestones
+
+        ``GET /projects/{project_id}/milestones/``
+        """
+        return self._c.request("GET", f"projects/{project_id}/milestones/", params=params)
+
+    def milestones_projects(
+        self, project_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
+        """Add a milestone
+
+        ``POST /projects/{project_id}/milestones/``
+        """
+        return self._c.request(
+            "POST",
+            f"projects/{project_id}/milestones/",
+            json=json,
+            headers={"Idempotency-Key": idempotency_key},
+            params=params,
+        )
+
+    def delete_milestones(
+        self, project_id: str, milestone_id: str, *, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
+        """Delete a milestone for good
+
+        ``DELETE /projects/{project_id}/milestones/{milestone_id}/``
+        """
+        return self._c.request(
+            "DELETE",
+            f"projects/{project_id}/milestones/{milestone_id}/",
+            headers={"Idempotency-Key": idempotency_key},
+            params=params,
+        )
+
+    def get_milestones(self, project_id: str, milestone_id: str, **params: Any) -> Any:
+        """Read a milestone
+
+        ``GET /projects/{project_id}/milestones/{milestone_id}/``
+        """
+        return self._c.request("GET", f"projects/{project_id}/milestones/{milestone_id}/", params=params)
+
+    def update_milestones(
+        self, project_id: str, milestone_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
+        """Change a milestone
+
+        ``PATCH /projects/{project_id}/milestones/{milestone_id}/``
+        """
+        return self._c.request(
+            "PATCH",
+            f"projects/{project_id}/milestones/{milestone_id}/",
             json=json,
             headers={"Idempotency-Key": idempotency_key},
             params=params,

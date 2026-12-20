@@ -1,0 +1,733 @@
+"""`flowpydisk.Data`: the developer data client (DATA_LAYER_SPLIT_PLAN 19.7).
+
+Hermetic: an httpx MockTransport stands in for the server, so every assertion is
+about the request that left (method, path, query, body, headers) and how the
+reply was read. Spec coverage is held in test_generated.py (it reads the spec).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+
+import httpx
+import pytest
+from flowpydisk import (
+    App,
+    AuthError,
+    Data,
+    FlowpyDisk,
+    FlowpyDiskError,
+    LimitExceeded,
+    NotFound,
+)
+from flowpydisk._errors import (
+    CapabilityOff,
+    CollectionModeConflict,
+    ExternalRefTaken,
+    Forbidden,
+    InvalidCredentials,
+    OutOfCredits,
+    RecordTooLarge,
+    VersionConflict,
+    WorkspaceLimit,
+)
+
+KEY = "fdd_secretkeyvalue123"
+WS = "11111111-1111-4111-8111-111111111111"
+
+
+class Server:
+    """Queue replies, record requests."""
+
+    def __init__(self):
+        self.seen: list[httpx.Request] = []
+        self.replies: list[httpx.Response] = []
+
+    def reply(self, status=200, body=None, headers=None):
+        content = b"" if body is None else json.dumps(body).encode()
+        self.replies[:] = [
+            httpx.Response(status, content=content, headers={"content-type": "application/json", **(headers or {})})
+        ]
+
+    def __call__(self, request):
+        self.seen.append(request)
+        return self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+
+    @property
+    def last(self):
+        return self.seen[-1]
+
+    def body(self):
+        return json.loads(self.last.content)
+
+
+@pytest.fixture
+def srv():
+    return Server()
+
+
+@pytest.fixture
+def data(srv):
+    srv.reply(200, {})
+    c = Data(api_key=KEY, transport=httpx.MockTransport(srv), retries=0)
+    yield c
+    c.close()
+
+
+def path(srv):
+    return srv.last.url.raw_path.decode()
+
+
+def test_default_base_url_and_bearer(data, srv):
+    data.me()
+    assert str(srv.last.url) == "https://app.flowpydisk.com/data/v1/me"
+    assert srv.last.headers["authorization"] == f"Bearer {KEY}"
+    assert srv.last.headers["user-agent"].startswith("flowpydisk-python/")
+
+
+def test_a_key_is_required():
+    with pytest.raises(ValueError):
+        Data(api_key="")
+
+
+def test_the_key_is_never_in_repr_or_logs(data, srv, caplog):
+    caplog.set_level(logging.DEBUG)
+    data.me()
+    assert KEY not in repr(data)
+    assert KEY not in str(data)
+    assert KEY not in caplog.text
+    srv.reply(401, {"code": "invalid_credentials", "detail": "Bad credential."})
+    with pytest.raises(InvalidCredentials) as err:
+        data.me()
+    assert KEY not in str(err.value)
+    assert KEY not in repr(err.value)
+
+
+def test_app_is_the_existing_client():
+    assert App is FlowpyDisk
+
+
+# -- workspaces ---------------------------------------------------------
+
+
+def test_me(data, srv):
+    srv.replies[:] = [httpx.Response(200, json={"account": {"id": "a"}})]
+    assert data.me() == {"account": {"id": "a"}}
+    assert srv.last.method == "GET" and path(srv) == "/data/v1/me"
+
+
+def test_credits(data, srv):
+    srv.replies[:] = [httpx.Response(200, json={"credits": {"balance": "1.000", "unlimited": False}})]
+    assert data.credits(limit=5)["credits"]["balance"] == "1.000"
+    assert srv.last.method == "GET" and srv.last.url.path == "/data/v1/credits" and srv.last.url.params["limit"] == "5"
+
+
+def test_usage(data, srv):
+    srv.replies[:] = [httpx.Response(200, json={"credits": {"spent": "1.000"}})]
+    assert data.usage(date_from="2026-12-01", date_to="2026-12-31")["credits"]["spent"] == "1.000"
+    assert srv.last.method == "GET" and srv.last.url.path == "/data/v1/usage"
+    assert srv.last.url.params["from"] == "2026-12-01" and srv.last.url.params["to"] == "2026-12-31"
+    data.usage()
+    assert "from" not in srv.last.url.params and "to" not in srv.last.url.params
+
+
+def test_workspaces_list_sends_paging(data, srv):
+    data.workspaces.list(page=2, page_size=10)
+    assert srv.last.method == "GET"
+    assert srv.last.url.path == "/data/v1/workspaces"
+    assert dict(srv.last.url.params) == {"page": "2", "page_size": "10"}
+
+
+def test_workspaces_list_default_sends_no_params(data, srv):
+    data.workspaces.list()
+    assert dict(srv.last.url.params) == {}
+
+
+def test_workspaces_iter_follows_next_page(data, srv):
+    srv.replies[:] = [
+        httpx.Response(200, json={"results": [{"id": "a"}, {"id": "b"}], "next_page": 2}),
+        httpx.Response(200, json={"results": [{"id": "c"}], "next_page": None}),
+    ]
+    assert [w["id"] for w in data.workspaces.iter(page_size=2)] == ["a", "b", "c"]
+    assert [r.url.params["page"] for r in srv.seen] == ["1", "2"]
+    assert srv.seen[0].url.params["page_size"] == "2"
+
+
+def test_workspaces_create_get_rename_delete(data, srv):
+    data.workspaces.create("Acme")
+    assert (srv.last.method, srv.last.url.path, srv.body()) == ("POST", "/data/v1/workspaces", {"label": "Acme"})
+    data.workspaces.create("Acme", external_ref="cust-1")
+    assert srv.body() == {"label": "Acme", "external_ref": "cust-1"}
+    data.workspaces.get(WS)
+    assert (srv.last.method, srv.last.url.path) == ("GET", f"/data/v1/workspaces/{WS}")
+    data.workspaces.rename(WS, "New")
+    assert (srv.last.method, srv.last.url.path, srv.body()) == ("PATCH", f"/data/v1/workspaces/{WS}", {"label": "New"})
+    srv.replies[:] = [httpx.Response(204)]
+    assert data.workspaces.delete(WS) is None
+    assert (srv.last.method, srv.last.url.path) == ("DELETE", f"/data/v1/workspaces/{WS}")
+
+
+# -- collections --------------------------------------------------------
+
+
+def test_collections(data, srv):
+    data.collections.put(WS, "orders", "sync")
+    assert (srv.last.method, srv.last.url.path, srv.body()) == (
+        "PUT",
+        f"/data/v1/workspaces/{WS}/collections/orders",
+        {"mode": "sync"},
+    )
+    data.collections.list(WS)
+    assert (srv.last.method, srv.last.url.path) == ("GET", f"/data/v1/workspaces/{WS}/collections")
+    data.collections.get(WS, "orders")
+    assert srv.last.url.path == f"/data/v1/workspaces/{WS}/collections/orders"
+    srv.replies[:] = [httpx.Response(204)]
+    assert data.collections.delete(WS, "orders") is None
+    assert srv.last.method == "DELETE"
+
+
+def test_collection_mode_is_checked_before_sending(data, srv):
+    data.me()
+    n = len(srv.seen)
+    with pytest.raises(ValueError):
+        data.collections.put(WS, "orders", "bogus")
+    assert len(srv.seen) == n
+
+
+# -- records ------------------------------------------------------------
+
+R = f"/data/v1/workspaces/{WS}/collections/orders/records"
+
+
+def test_record_put_store_and_sync(data, srv):
+    data.records.put(WS, "orders", "o-1", {"a": 1}, tags=["x"], if_version=3)
+    assert (srv.last.method, srv.last.url.path) == ("PUT", f"{R}/o-1")
+    assert srv.body() == {"data": {"a": 1}, "tags": ["x"], "if_version": 3}
+    data.records.put(WS, "orders", "o-1", {"a": 1}, version=7)
+    assert srv.body() == {"data": {"a": 1}, "version": 7}
+    data.records.put(WS, "orders", "o-1", {"a": 1})
+    assert srv.body() == {"data": {"a": 1}}
+
+
+def test_record_put_refuses_both_versions(data, srv):
+    with pytest.raises(ValueError):
+        data.records.put(WS, "orders", "o-1", {}, if_version=1, version=2)
+
+
+def test_external_id_is_path_quoted(data, srv):
+    data.records.get(WS, "orders", "a/b c")
+    assert srv.last.url.raw_path.decode() == f"{R}/a%2Fb%20c"
+
+
+def test_record_create_get_delete(data, srv):
+    data.records.create(WS, "orders", {"a": 1}, tags=["t"])
+    assert (srv.last.method, srv.last.url.path, srv.body()) == ("POST", R, {"data": {"a": 1}, "tags": ["t"]})
+    data.records.create(WS, "orders", {"a": 1})
+    assert srv.body() == {"data": {"a": 1}}
+    data.records.get(WS, "orders", "o-1")
+    assert (srv.last.method, srv.last.url.path) == ("GET", f"{R}/o-1")
+    data.records.delete(WS, "orders", "o-1", if_version=2)
+    assert (srv.last.method, dict(srv.last.url.params)) == ("DELETE", {"if_version": "2"})
+    data.records.delete(WS, "orders", "o-1", version=9)
+    assert dict(srv.last.url.params) == {"version": "9"}
+    data.records.delete(WS, "orders", "o-1")
+    assert dict(srv.last.url.params) == {}
+    with pytest.raises(ValueError):
+        data.records.delete(WS, "orders", "o-1", if_version=1, version=2)
+
+
+def test_record_list_query(data, srv):
+    data.records.list(
+        WS,
+        "orders",
+        tags=["a", "b"],
+        where={"n": 5, "s": "5", "ok": True, "name": "ann"},
+        updated_since="2026-01-01T00:00:00Z",
+        limit=20,
+    )
+    q = srv.last.url.params
+    assert q.get_list("tag") == ["a", "b"]
+    assert q["where.n"] == "5"
+    assert q["where.s"] == '"5"'
+    assert q["where.ok"] == "true"
+    assert q["where.name"] == '"ann"'
+    assert q["updated_since"] == "2026-01-01T00:00:00Z"
+    assert q["limit"] == "20"
+    assert "cursor" not in q and "include_deleted" not in q
+    data.records.list(WS, "orders", cursor="c1", include_deleted=True)
+    assert srv.last.url.params["cursor"] == "c1"
+    assert srv.last.url.params["include_deleted"] == "true"
+
+
+def test_record_iter_follows_cursor(data, srv):
+    srv.replies[:] = [
+        httpx.Response(200, json={"results": [{"external_id": "a"}], "next_cursor": "c1"}),
+        httpx.Response(200, json={"results": [{"external_id": "b"}], "next_cursor": None}),
+    ]
+    got = [r["external_id"] for r in data.records.iter(WS, "orders", tags=["t"], limit=1)]
+    assert got == ["a", "b"]
+    assert "cursor" not in srv.seen[0].url.params
+    assert srv.seen[1].url.params["cursor"] == "c1"
+    assert srv.seen[1].url.params["tag"] == "t"
+
+
+def test_record_batch(data, srv):
+    items = [{"op": "upsert", "external_id": "a", "version": 2, "data": {"x": 1}}]
+    data.records.batch(WS, "orders", items)
+    assert (srv.last.method, srv.last.url.path, srv.body()) == ("POST", f"{R}/batch", {"items": items})
+
+
+# -- errors -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "cls", "parent"),
+    [
+        (401, "invalid_credentials", InvalidCredentials, AuthError),
+        (403, "forbidden", Forbidden, AuthError),
+        (403, "capability_off", CapabilityOff, AuthError),
+        (402, "out_of_credits", OutOfCredits, LimitExceeded),
+        (409, "workspace_limit", WorkspaceLimit, LimitExceeded),
+        (413, "record_too_large", RecordTooLarge, LimitExceeded),
+        (409, "collection_mode_conflict", CollectionModeConflict, FlowpyDiskError),
+        (409, "external_ref_taken", ExternalRefTaken, FlowpyDiskError),
+        (409, "version_conflict", VersionConflict, FlowpyDiskError),
+        (404, "not_found", NotFound, FlowpyDiskError),
+    ],
+)
+def test_error_codes_map_to_typed_exceptions(data, srv, status, code, cls, parent):
+    srv.reply(status, {"code": code, "what": "w", "why": "because", "next": "n", "detail": "because"})
+    with pytest.raises(cls) as err:
+        data.workspaces.get(WS)
+    assert isinstance(err.value, parent)
+    assert err.value.code == code and err.value.status == status
+    assert "because" in str(err.value)
+
+
+def test_an_unknown_code_falls_back_to_the_status_class(data, srv):
+    srv.reply(403, {"code": "something_new", "detail": "x"})
+    with pytest.raises(AuthError) as err:
+        data.me()
+    assert type(err.value) is AuthError
+
+
+def test_version_conflict_carries_the_current_record(data, srv):
+    cur = {"external_id": "o-1", "version": 4}
+    srv.reply(409, {"code": "version_conflict", "detail": "x", "current": cur})
+    with pytest.raises(VersionConflict) as err:
+        data.records.put(WS, "orders", "o-1", {}, if_version=1)
+    assert err.value.current == cur
+    srv.reply(409, {"code": "version_conflict", "detail": "x", "current": None})
+    with pytest.raises(VersionConflict) as err:
+        data.records.put(WS, "orders", "o-1", {}, if_version=1)
+    assert err.value.current is None
+
+
+def test_the_token_error_classes_are_gone():
+    """The token limit was removed (M8830, M8831): the SDK names no token error."""
+    import flowpydisk
+    from flowpydisk import _errors
+
+    for name in ("InsufficientTokens", "DailyLimit"):
+        assert not hasattr(flowpydisk, name) and not hasattr(_errors, name)
+    assert "insufficient_tokens" not in _errors.BY_DATA_CODE and "daily_limit" not in _errors.BY_DATA_CODE
+
+
+def test_a_429_is_retried(srv, monkeypatch):
+    monkeypatch.setattr("flowpydisk._client.time.sleep", lambda s: None)
+    c = Data(api_key=KEY, transport=httpx.MockTransport(srv), retries=2)
+    srv.replies[:] = [httpx.Response(429, json={"code": "rate_limited"}), httpx.Response(200, json={"ok": 1})]
+    assert c.me() == {"ok": 1}
+    assert len(srv.seen) == 2
+    c.close()
+
+
+def test_post_is_not_retried(srv, monkeypatch):
+    monkeypatch.setattr("flowpydisk._client.time.sleep", lambda s: None)
+    c = Data(api_key=KEY, transport=httpx.MockTransport(srv), retries=2)
+    srv.reply(503, {"code": "x"})
+    with pytest.raises(FlowpyDiskError):
+        c.records.create(WS, "orders", {})
+    assert len(srv.seen) == 1
+    c.close()
+
+
+# -- files --------------------------------------------------------------
+
+F = f"/data/v1/workspaces/{WS}/files"
+FID = "22222222-2222-4222-8222-222222222222"
+FILE = {"id": FID, "name": "a.txt", "status": "ready", "version": 1}
+
+
+def test_files_begin_sends_only_what_was_given(data, srv):
+    srv.reply(201, {"file": FILE, "upload_url": "https://r2.invalid/x"})
+    out = data.files.begin(WS, "a.txt", 10, content_type="text/plain", tags=["x"], metadata={"k": 1}, external_ref="r")
+    assert (srv.last.method, srv.last.url.path) == ("POST", F)
+    assert srv.body() == {
+        "name": "a.txt",
+        "size_bytes": 10,
+        "content_type": "text/plain",
+        "external_ref": "r",
+        "tags": ["x"],
+        "metadata": {"k": 1},
+    }
+    assert out["upload_url"] == "https://r2.invalid/x"
+    data.files.begin(WS, "a.txt", 10)
+    assert srv.body() == {"name": "a.txt", "size_bytes": 10}
+
+
+def test_files_complete_get_download_link(data, srv):
+    data.files.complete(WS, FID)
+    assert (srv.last.method, srv.last.url.path) == ("POST", f"{F}/{FID}/complete")
+    data.files.get(WS, FID)
+    assert (srv.last.method, srv.last.url.path) == ("GET", f"{F}/{FID}")
+    data.files.download_link(WS, FID, as_attachment=True)
+    assert (srv.last.method, srv.last.url.path, srv.body()) == (
+        "POST",
+        f"{F}/{FID}/download-link",
+        {"as_attachment": True},
+    )
+
+
+def test_files_list_params_and_iter(data, srv):
+    data.files.list(WS, status="ready", tags=["a", "b"], external_ref="r", name_prefix="x", limit=5, cursor="c")
+    assert srv.last.url.params.get_list("tag") == ["a", "b"]
+    assert {k: srv.last.url.params[k] for k in ("status", "external_ref", "name_prefix", "limit", "cursor")} == {
+        "status": "ready",
+        "external_ref": "r",
+        "name_prefix": "x",
+        "limit": "5",
+        "cursor": "c",
+    }
+    srv.replies[:] = [
+        httpx.Response(200, json={"results": [{"id": "a"}, {"id": "b"}], "next_cursor": "n1"}),
+        httpx.Response(200, json={"results": [{"id": "c"}], "next_cursor": None}),
+    ]
+    assert [f["id"] for f in data.files.iter(WS, tags=["t"])] == ["a", "b", "c"]
+    assert [r.url.params.get("cursor") for r in srv.seen[-2:]] == [None, "n1"]
+    assert srv.seen[-1].url.params.get_list("tag") == ["t"]
+
+
+def test_files_update_and_delete(data, srv):
+    data.files.update(WS, FID, name="n", tags=[], if_version=2)
+    assert (srv.last.method, srv.last.url.path) == ("PATCH", f"{F}/{FID}")
+    assert srv.body() == {"name": "n", "tags": [], "if_version": 2}
+    data.files.delete(WS, FID, if_version=3)
+    assert (srv.last.method, srv.last.url.path) == ("DELETE", f"{F}/{FID}")
+    assert dict(srv.last.url.params) == {"if_version": "3"}
+    data.files.delete(WS, FID)
+    assert dict(srv.last.url.params) == {}
+
+
+def test_files_restore_and_deleted_filters(data, srv):
+    srv.reply(200, {**FILE, "deleted_at": None})
+    out = data.files.restore(WS, FID)
+    assert out["deleted_at"] is None
+    assert (srv.last.method, srv.last.url.path) == ("POST", f"{F}/{FID}/restore")
+    data.files.list(WS, deleted=True)
+    assert srv.last.url.params["deleted"] == "true" and "include_deleted" not in srv.last.url.params
+    data.files.list(WS, include_deleted=True)
+    assert srv.last.url.params["include_deleted"] == "true"
+    data.files.list(WS)
+    assert "deleted" not in srv.last.url.params and "include_deleted" not in srv.last.url.params
+
+
+def test_files_update_conflict_carries_current(data, srv):
+    srv.reply(409, {"code": "version_conflict", "detail": "at 2", "current": {**FILE, "version": 2}})
+    with pytest.raises(VersionConflict) as err:
+        data.files.update(WS, FID, name="n", if_version=1)
+    assert err.value.current["version"] == 2
+
+
+def test_files_upload_bytes_does_begin_put_complete(data, srv, monkeypatch):
+    puts = []
+
+    def fake_put(url, *, content, headers, timeout):
+        puts.append((url, content, headers))
+        return httpx.Response(200)
+
+    monkeypatch.setattr("flowpydisk.data_files.httpx.put", fake_put)
+    srv.replies[:] = [
+        httpx.Response(201, json={"file": {**FILE, "status": "pending"}, "upload_url": "https://r2.invalid/x?sig=1"}),
+        httpx.Response(200, json=FILE),
+    ]
+    out = data.files.upload(WS, b"hello", name="a.txt", tags=["t"])
+    assert out == FILE
+    assert [(r.method, r.url.path) for r in srv.seen[-2:]] == [("POST", F), ("POST", f"{F}/{FID}/complete")]
+    assert json.loads(srv.seen[-2].content) == {
+        "name": "a.txt",
+        "size_bytes": 5,
+        "content_type": "text/plain",
+        "tags": ["t"],
+    }
+    (url, content, headers) = puts[0]
+    assert url == "https://r2.invalid/x?sig=1" and content == b"hello"
+    assert headers == {"Content-Type": "text/plain", "Content-Length": "5"}
+    assert "authorization" not in {k.lower() for k in headers}, "the presigned URL never gets the API key"
+
+
+def test_files_upload_path_streams_and_names_from_the_file(data, srv, monkeypatch, tmp_path):
+    src = tmp_path / "r.pdf"
+    src.write_bytes(b"x" * 20)
+    seen = {}
+
+    def fake_put(url, *, content, headers, timeout):
+        seen["body"] = b"".join(content)
+        seen["headers"] = headers
+        return httpx.Response(200)
+
+    monkeypatch.setattr("flowpydisk.data_files.httpx.put", fake_put)
+    srv.replies[:] = [
+        httpx.Response(201, json={"file": FILE, "upload_url": "https://r2.invalid/p"}),
+        httpx.Response(200, json=FILE),
+    ]
+    data.files.upload(WS, src)
+    assert json.loads(srv.seen[-2].content) == {"name": "r.pdf", "size_bytes": 20, "content_type": "application/pdf"}
+    assert seen["body"] == b"x" * 20 and seen["headers"]["Content-Length"] == "20"
+
+
+def test_files_upload_refused_put_raises_and_does_not_complete(data, srv, monkeypatch):
+    monkeypatch.setattr("flowpydisk.data_files.httpx.put", lambda *a, **k: httpx.Response(403))
+    srv.replies[:] = [httpx.Response(201, json={"file": FILE, "upload_url": "https://r2.invalid/p"})]
+    with pytest.raises(FlowpyDiskError) as err:
+        data.files.upload(WS, b"abc", name="a.bin")
+    assert err.value.status == 403
+    assert all(not r.url.path.endswith("/complete") for r in srv.seen)
+
+
+def test_files_upload_bytes_need_a_name(data):
+    with pytest.raises(ValueError):
+        data.files.upload(WS, b"abc")
+
+
+# ---- backups of deleted workspaces ---------------------------------------------------------------------
+
+BID = "33333333-3333-4333-8333-333333333333"
+B = f"/data/v1/workspaces/{WS}/backups"
+
+
+def test_backups_list_all_and_per_workspace(data, srv):
+    srv.reply(200, {"results": [], "count": 0})
+    assert data.backups.list_all() == {"results": [], "count": 0}
+    assert (srv.last.method, srv.last.url.path) == ("GET", "/data/v1/backups")
+    data.backups.list(WS)
+    assert (srv.last.method, srv.last.url.path) == ("GET", B)
+
+
+def test_backups_get_and_download_link(data, srv):
+    srv.reply(200, {"id": BID, "status": "done"})
+    assert data.backups.get(WS, BID)["status"] == "done"
+    assert (srv.last.method, srv.last.url.path) == ("GET", f"{B}/{BID}")
+    srv.reply(200, {"url": "https://x.invalid/z", "expires_in": 300})
+    assert data.backups.download_link(WS, BID)["expires_in"] == 300
+    assert (srv.last.method, srv.last.url.path) == ("POST", f"{B}/{BID}/download-link")
+
+
+def test_backups_ids_are_escaped_into_one_segment(data, srv):
+    srv.reply(404, {"code": "not_found", "detail": "x"})
+    with pytest.raises(NotFound):
+        data.backups.get(WS, "../x")
+    assert srv.last.url.raw_path.decode() == f"{B}/..%2Fx"
+
+
+def test_backup_not_available_is_a_flowpydisk_error(data, srv):
+    srv.reply(409, {"code": "backup_not_available", "detail": "not finished"})
+    with pytest.raises(FlowpyDiskError) as err:
+        data.backups.download_link(WS, BID)
+    assert err.value.status == 409 or "409" in str(err.value)
+
+
+# -- Idempotency-Key (M8972) ---------------------------------------------
+
+
+def _keyed(srv, monkeypatch, call):
+    """Two 503s then a 201: a keyed create is retried with the same key each time."""
+    monkeypatch.setattr("flowpydisk._client.time.sleep", lambda s: None)
+    c = Data(api_key=KEY, transport=httpx.MockTransport(srv), retries=2)
+    srv.replies[:] = [
+        httpx.Response(503, json={"code": "x"}),
+        httpx.Response(503, json={"code": "x"}),
+        httpx.Response(201, json={"ok": 1}),
+    ]
+    assert call(c) == {"ok": 1}
+    keys = [r.headers.get("Idempotency-Key") for r in srv.seen]
+    c.close()
+    return keys
+
+
+def test_a_keyed_record_create_is_retried_with_its_key(srv, monkeypatch):
+    keys = _keyed(srv, monkeypatch, lambda c: c.records.create(WS, "orders", {"n": 1}, idempotency_key="k-1"))
+    assert keys == ["k-1", "k-1", "k-1"]
+
+
+def test_a_keyed_workspace_create_is_retried_with_its_key(srv, monkeypatch):
+    keys = _keyed(srv, monkeypatch, lambda c: c.workspaces.create("w", idempotency_key="w-1"))
+    assert keys == ["w-1", "w-1", "w-1"]
+
+
+def test_a_keyed_batch_is_retried_with_its_key(srv, monkeypatch):
+    keys = _keyed(srv, monkeypatch, lambda c: c.records.batch(WS, "orders", [], idempotency_key="b-1"))
+    assert keys == ["b-1", "b-1", "b-1"]
+
+
+def test_a_keyed_file_ticket_is_retried_with_its_key(srv, monkeypatch):
+    keys = _keyed(srv, monkeypatch, lambda c: c.files.begin(WS, "a.txt", 3, idempotency_key="f-1"))
+    assert keys == ["f-1", "f-1", "f-1"]
+
+
+def test_without_a_key_no_header_is_sent(data, srv):
+    data.records.create(WS, "orders", {})
+    assert "Idempotency-Key" not in srv.last.headers
+
+
+def test_workspace_set_indexing_sends_only_what_was_given(data, srv):
+    data.workspaces.set_indexing(WS, enabled=True, types={"images": False, "documents": None})
+    assert (srv.last.method, srv.last.url.path) == ("PATCH", f"/data/v1/workspaces/{WS}")
+    assert srv.body() == {"indexing": {"enabled": True, "types": {"images": False, "documents": None}}}
+    data.workspaces.set_indexing(WS, enabled=False)
+    assert srv.body() == {"indexing": {"enabled": False}}
+
+
+def test_files_index_forget_and_bulk(data, srv):
+    data.files.index(WS, FID)
+    assert (srv.last.method, srv.last.url.path) == ("POST", f"{F}/{FID}/index")
+    data.files.forget_index(WS, FID)
+    assert (srv.last.method, srv.last.url.path) == ("DELETE", f"{F}/{FID}/index")
+    data.workspaces.index(WS, [FID, "x"])
+    assert (srv.last.method, srv.last.url.path, srv.body()) == (
+        "POST",
+        f"/data/v1/workspaces/{WS}/index",
+        {"file_ids": [FID, "x"]},
+    )
+
+
+def test_files_update_index_can_be_true_false_or_null_and_is_left_out_by_default(data, srv):
+    data.files.update(WS, FID, name="n")
+    assert "index" not in srv.body()
+    data.files.update(WS, FID, index=None)
+    assert srv.body() == {"index": None}
+    data.files.update(WS, FID, index=True)
+    assert srv.body() == {"index": True}
+
+
+# -- indexing and search (plan 22) --------------------------------------
+
+
+def test_collection_put_sends_index_only_when_given(data, srv):
+    data.collections.put(WS, "orders", "store", index={"enabled": True, "fields": ["a"]})
+    assert srv.body() == {"mode": "store", "index": {"enabled": True, "fields": ["a"]}}
+
+
+def test_collection_set_index_sends_only_what_was_given(data, srv):
+    data.collections.set_index(WS, "orders", enabled=True)
+    assert (srv.last.method, srv.last.url.path, srv.body()) == (
+        "PATCH",
+        f"/data/v1/workspaces/{WS}/collections/orders",
+        {"index": {"enabled": True}},
+    )
+    data.collections.set_index(WS, "orders", fields=["a", "b.c"], title_field=None)
+    assert srv.body() == {"index": {"fields": ["a", "b.c"], "title_field": None}}
+
+
+def test_collection_index_ids_and_all(data, srv):
+    data.collections.index(WS, "orders", external_ids=["a", "b"])
+    assert (srv.last.method, srv.last.url.path, srv.body()) == (
+        "POST",
+        f"/data/v1/workspaces/{WS}/collections/orders/index",
+        {"external_ids": ["a", "b"]},
+    )
+    data.collections.index(WS, "orders", all=True)
+    assert srv.body() == {"all": True}
+
+
+def test_index_status(data, srv):
+    data.workspaces.index_status(WS)
+    assert (srv.last.method, srv.last.url.path) == ("GET", f"/data/v1/workspaces/{WS}/index")
+
+
+def test_search_sends_only_what_was_given(data, srv):
+    data.search(WS, "fox")
+    assert (srv.last.method, srv.last.url.path, srv.body()) == (
+        "POST",
+        f"/data/v1/workspaces/{WS}/search",
+        {"query": "fox"},
+    )
+    data.search(WS, "fox", mode="keyword", limit=5, kinds=["record"], collections=["notes"], file_ids=["f1"])
+    assert srv.body() == {
+        "query": "fox",
+        "mode": "keyword",
+        "limit": 5,
+        "filter": {"kinds": ["record"], "collections": ["notes"], "file_ids": ["f1"]},
+    }
+    data.search(WS, "fox", idempotency_key="k1")
+    assert srv.last.headers["Idempotency-Key"] == "k1"
+
+
+# -- facts (memories) ---------------------------------------------------
+
+
+def test_set_facts_patches_the_top_level_switch(data, srv):
+    data.workspaces.set_facts(WS, True)
+    assert srv.last.method == "PATCH" and path(srv) == f"/data/v1/workspaces/{WS}"
+    assert srv.body() == {"facts_enabled": True}
+    data.workspaces.set_facts(WS, False)
+    assert srv.body() == {"facts_enabled": False}
+
+
+def test_memories_list_sends_only_what_was_given(data, srv):
+    data.memories.list(WS)
+    assert srv.last.method == "GET" and path(srv) == f"/data/v1/workspaces/{WS}/memories"
+    data.memories.list(WS, limit=5, cursor="c1", item_id="i1", file_id="f1", include_superseded=True)
+    q = dict(srv.last.url.params)
+    assert q == {"limit": "5", "cursor": "c1", "item_id": "i1", "file_id": "f1", "include_superseded": "true"}
+    data.memories.list(WS, include_superseded=False)
+    assert dict(srv.last.url.params) == {"include_superseded": "false"}
+
+
+def test_memories_iter_follows_next_cursor(data, srv):
+    srv.replies[:] = [
+        httpx.Response(200, json={"results": [{"id": "a"}, {"id": "b"}], "next_cursor": "c2", "has_more": True}),
+        httpx.Response(200, json={"results": [{"id": "c"}], "next_cursor": None, "has_more": False}),
+    ]
+    assert [f["id"] for f in data.memories.iter(WS, limit=2)] == ["a", "b", "c"]
+    assert dict(srv.last.url.params) == {"limit": "2", "cursor": "c2"}
+
+
+def test_memories_get_by_id(data, srv):
+    data.memories.get(WS, "f-1")
+    assert srv.last.method == "GET" and path(srv) == f"/data/v1/workspaces/{WS}/memories/f-1"
+
+
+def test_memories_search_sends_only_what_was_given(data, srv):
+    data.memories.search(WS, "renews")
+    assert srv.last.method == "POST" and path(srv) == f"/data/v1/workspaces/{WS}/memories/search"
+    assert srv.body() == {"query": "renews"}
+    data.memories.search(
+        WS, "x", mode="keyword", limit=3, kinds=["record"], collections=["n"], file_ids=["f"], include_superseded=True
+    )
+    assert srv.body() == {
+        "query": "x",
+        "mode": "keyword",
+        "limit": 3,
+        "include_superseded": True,
+        "filter": {"kinds": ["record"], "collections": ["n"], "file_ids": ["f"]},
+    }
+    data.memories.search(WS, "x", idempotency_key="k1")
+    assert srv.last.headers["idempotency-key"] == "k1"
+
+
+def test_memories_extract_sends_the_names(data, srv):
+    data.memories.extract(WS, file_ids=["f1"])
+    assert srv.last.method == "POST" and path(srv) == f"/data/v1/workspaces/{WS}/memories/extract"
+    assert srv.body() == {"file_ids": ["f1"]}
+    data.memories.extract(WS, collection="notes", external_ids=["r1"], idempotency_key="k")
+    assert srv.body() == {"collection": "notes", "external_ids": ["r1"]}
+    assert srv.last.headers["idempotency-key"] == "k"
+
+
+def test_a_facts_off_refusal_is_an_error_with_its_code(data, srv):
+    srv.reply(409, {"code": "facts_off", "detail": "Facts are off for this workspace."})
+    with pytest.raises(FlowpyDiskError) as err:
+        data.memories.extract(WS, file_ids=["f1"])
+    assert err.value.status == 409 and err.value.code == "facts_off"

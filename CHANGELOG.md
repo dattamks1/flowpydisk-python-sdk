@@ -7,6 +7,18 @@ release may break the API.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
+A minor bump: this release adds a second client, `Data`, for the developer data API.
+
+### Added
+
+- `flowpydisk.Data`, the client for developer accounts and `https://app.flowpydisk.com/data/v1`: `me`, `credits`, `usage`, `workspaces`, `collections`, `records` (store and sync collections, `if_version=` and `version=`, `batch`), `files` (upload, list, get, update, delete, restore, download links), `backups`, `search` (keyword, semantic, auto) and `memories` (facts: list, iter, get, search, extract).
+- Indexing controls: `workspaces.set_indexing`, `workspaces.index`, `workspaces.index_status`, `files.index`, `files.forget_index`, `collections.set_index`, `collections.index`, and the facts switch `workspaces.set_facts`.
+- Data API error classes: `OutOfCredits`, `CapabilityOff`, `WorkspaceLimit`, `RecordTooLarge`, `CollectionModeConflict` and others, each a subclass of an existing error class.
+- Operations from the app API as of 2026-12-20.
+
+
 ## [0.1.02] - 2026-12-09
 
 PyPI lists this release as 0.1.2 (it drops the leading zero).
