@@ -114,6 +114,44 @@ Method names follow the HTTP verb and the path (`list_`, `get_`, `create_`,
 `update_`, `delete_` and so on). Each method's docstring shows its route.
 `client.get/post/patch/delete(path, ...)` reach any route directly.
 
+## Data client
+
+`flowpydisk.Data` is the second client in this package, for developer accounts and the data API at `https://app.flowpydisk.com/data/v1`. It takes a developer key (`fdd_...`, from the developer console), shares the transport, retries and errors with `FlowpyDisk`, and is not interchangeable with it.
+
+```python
+import os
+from flowpydisk import Data, VersionConflict
+
+data = Data(api_key=os.environ["FLOWPYDISK_DATA_KEY"])
+ws = data.workspaces.create("Acme", external_ref="cust-1")
+
+# Records
+data.collections.put(ws["id"], "orders", "store")
+rec = data.records.put(ws["id"], "orders", "o-1", {"total": 5}, tags=["new"])
+try:
+    data.records.put(ws["id"], "orders", "o-1", {"total": 6}, if_version=rec["version"])
+except VersionConflict as e:
+    print(e.current)  # the stored record
+
+# Files, indexing and search (indexing is off for a new workspace)
+f = data.files.upload(ws["id"], "notes.txt")
+data.files.index(ws["id"], f["id"])  # this file, now and on replacement
+hits = data.search(ws["id"], "who leads the survey", mode="auto")
+print(hits["mode"], [h["passage"]["text"][:80] for h in hits["results"]])
+
+# Facts (off for a new workspace): read from passages indexed after the switch is on
+data.workspaces.set_facts(ws["id"], True)
+for fact in data.memories.iter(ws["id"]):
+    print(fact["statement"])
+```
+
+- **Indexing:** `workspaces.set_indexing(ws, enabled=..., types={...})` sets the workspace and type levels, `files.index` and `workspaces.index` (up to 500 files) index on request, `files.forget_index` removes a file's index and turns it off, `collections.set_index` and `collections.index` do the same for records. `workspaces.index_status` counts files, records and facts by state. Audio and video are not indexed yet.
+- **Search:** `mode` is `keyword`, `semantic` or `auto` (the default). Semantic search is charged in credits. `auto` with no credits runs as `keyword`, and the reply's `mode` says which ran.
+- **Facts:** `memories.list`, `iter`, `get`, `search` and `extract`.
+- **New workspaces:** files can be uploaded once `storage.status` is `ready`, about 20 s after the workspace is made. Until then `files.begin` raises with `storage_not_ready`.
+- **Retries:** creates take `idempotency_key=`. Send a fresh UUID per intended change, and the client retries a 429 or 5xx with the same key while the server makes the change once. Without a key a create is sent once and never retried.
+- **Errors:** data API codes raise their own subclasses (`OutOfCredits`, `CapabilityOff`, `WorkspaceLimit`, `RecordTooLarge`, `CollectionModeConflict`, ...) of the classes below, so `except LimitExceeded` and `except AuthError` still catch them.
+
 ## Errors
 
 Every refusal raises a subclass of `FlowpyDiskError`:

@@ -1,7 +1,7 @@
 """M8226: both searches take a folder filter, `folder_id`, through the
 generated methods: `rag.list_search(q=..., folder_id=...)` as a query
 parameter and `memory.create_search(json={..., "folder_id": ...})` in the body.
-The spec check is in test_generated.py, which reads this repo's spec (M8361).
+The spec check is in test_generated.py, which reads this repo's spec (M8365).
 """
 
 from __future__ import annotations

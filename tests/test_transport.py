@@ -473,7 +473,7 @@ def test_an_empty_body_falls_back_to_the_status(client):
     assert "Not Found" in str(caught.value)
 
 
-# --- one version, everywhere (M8360) -----------------------------------------
+# --- one version, everywhere (M8364) -----------------------------------------
 
 
 def test_the_user_agent_carries_the_package_version():
