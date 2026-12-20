@@ -7,9 +7,9 @@ release may break the API.
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-20
+## [0.1.03] - 2026-12-20
 
-A minor bump: this release adds a second client, `Data`, for the developer data API.
+PyPI lists this release as 0.1.3 (it drops the leading zero). It adds a second client, `Data`, for the developer data API.
 
 ### Added
 
