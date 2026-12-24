@@ -132,6 +132,9 @@ def test_usage(data, srv):
     assert srv.last.url.params["from"] == "2026-12-01" and srv.last.url.params["to"] == "2026-12-31"
     data.usage()
     assert "from" not in srv.last.url.params and "to" not in srv.last.url.params
+    assert "by" not in srv.last.url.params
+    data.usage(by_day=True)
+    assert srv.last.url.params["by"] == "day"
 
 
 def test_workspaces_list_sends_paging(data, srv):
@@ -143,6 +146,14 @@ def test_workspaces_list_sends_paging(data, srv):
 
 def test_workspaces_list_default_sends_no_params(data, srv):
     data.workspaces.list()
+    assert dict(srv.last.url.params) == {}
+
+
+def test_workspaces_list_deleted_sends_the_flag_only_when_true(data, srv):
+    data.workspaces.list(deleted=True, page=2)
+    assert srv.last.url.path == "/data/v1/workspaces"
+    assert dict(srv.last.url.params) == {"page": "2", "deleted": "true"}
+    data.workspaces.list(deleted=False)
     assert dict(srv.last.url.params) == {}
 
 
@@ -168,6 +179,21 @@ def test_workspaces_create_get_rename_delete(data, srv):
     srv.replies[:] = [httpx.Response(204)]
     assert data.workspaces.delete(WS) is None
     assert (srv.last.method, srv.last.url.path) == ("DELETE", f"/data/v1/workspaces/{WS}")
+
+
+def test_workspaces_restore_posts_and_a_passed_window_keeps_its_code(data, srv):
+    srv.replies[:] = [httpx.Response(200, json={"id": WS, "label": "Acme"})]
+    assert data.workspaces.restore(WS) == {"id": WS, "label": "Acme"}
+    assert (srv.last.method, srv.last.url.path) == ("POST", f"/data/v1/workspaces/{WS}/restore")
+    srv.replies[:] = [
+        httpx.Response(
+            410,
+            json={"code": "restore_expired", "what": "x", "why": "too late", "next": "y", "detail": "too late"},
+        )
+    ]
+    with pytest.raises(FlowpyDiskError) as caught:
+        data.workspaces.restore(WS)
+    assert caught.value.status == 410 and caught.value.code == "restore_expired"
 
 
 # -- collections --------------------------------------------------------
@@ -670,6 +696,22 @@ def test_search_sends_only_what_was_given(data, srv):
     assert srv.last.headers["Idempotency-Key"] == "k1"
 
 
+def test_search_sends_tags_and_links_only_when_given(data, srv):
+    near = {"item": {"file_id": "f1"}, "steps": 2}
+    data.search(WS, "fox", tags=["a"], linked_to=near, include_links=True)
+    assert json.loads(srv.last.content) == {
+        "query": "fox",
+        "include_links": True,
+        "filter": {"tags": ["a"], "linked_to": near},
+    }
+    data.memories.search(WS, "fox", tags=["a"], sources=["crm"], linked_to=near, include_links=False)
+    assert json.loads(srv.last.content) == {
+        "query": "fox",
+        "include_links": False,
+        "filter": {"tags": ["a"], "sources": ["crm"], "linked_to": near},
+    }
+
+
 def test_search_sends_min_score_only_when_given(data, srv):
     data.search(WS, "fox")
     assert "min_score" not in srv.body()
@@ -823,3 +865,156 @@ def test_a_facts_off_refusal_is_an_error_with_its_code(data, srv):
     with pytest.raises(FlowpyDiskError) as err:
         data.memories.extract(WS, file_ids=["f1"])
     assert err.value.status == 409 and err.value.code == "facts_off"
+
+
+# -- scopes, links, jobs (graph design section 12) -----------------------
+
+READER = {"boundary": ["account:42"], "visible_to": ["user:7"]}
+SCOPE = {"boundary": "account:42", "visible_to": ["user:7"]}
+ORDER = {"collection": "orders", "external_id": "o-1"}
+
+
+def _body(srv):
+    return json.loads(srv.last.content)
+
+
+def test_a_reader_names_itself_inside_a_workspace_only(data, srv):
+    mine = data.as_reader(boundary="account:42", visible_to=["user:7"])
+    for call in (
+        lambda: mine.search(WS, "q"),
+        lambda: mine.files.list(WS),
+        lambda: mine.records.get(WS, "orders", "o-1"),
+        lambda: mine.memories.search(WS, "q"),
+        lambda: mine.links.follow(WS, ORDER),
+    ):
+        call()
+        assert json.loads(srv.last.headers["x-data-scope"]) == READER
+    mine.workspaces.get(WS)
+    assert "x-data-scope" not in srv.last.headers
+    mine.me()
+    assert "x-data-scope" not in srv.last.headers
+    data.search(WS, "q")
+    assert "x-data-scope" not in srv.last.headers
+
+
+def test_a_reader_keeps_the_idempotency_key_and_sends_ascii(data, srv):
+    data.as_reader(boundary="équipe").records.create(WS, "orders", {}, idempotency_key="k")
+    assert srv.last.headers["idempotency-key"] == "k"
+    assert srv.last.headers["x-data-scope"].isascii()
+    assert json.loads(srv.last.headers["x-data-scope"]) == {"boundary": ["équipe"]}
+
+
+def test_a_reader_of_everything_and_the_refused_mixes(data, srv):
+    data.as_reader(all=True).files.list(WS)
+    assert json.loads(srv.last.headers["x-data-scope"]) == {"all": True}
+    with pytest.raises(ValueError):
+        data.as_reader()
+    with pytest.raises(ValueError):
+        data.as_reader(all=True, boundary="account:42")
+
+
+def test_an_empty_reader_list_is_sent_not_dropped(data, srv):
+    data.as_reader(boundary="account:42", visible_to=[]).files.list(WS)
+    assert json.loads(srv.last.headers["x-data-scope"]) == {"boundary": ["account:42"], "visible_to": []}
+
+
+def test_items_carry_their_scope(data, srv):
+    data.records.put(WS, "orders", "o-1", {}, scope=SCOPE)
+    assert _body(srv) == {"data": {}, "scope": SCOPE}
+    data.records.create(WS, "orders", {}, scope=SCOPE)
+    assert _body(srv)["scope"] == SCOPE
+    data.files.begin(WS, "a.txt", 1, scope=SCOPE)
+    assert _body(srv)["scope"] == SCOPE
+    data.files.update(WS, "f", scope=SCOPE)
+    assert _body(srv) == {"scope": SCOPE}
+
+
+def test_upload_returns_the_file_it_made_when_complete_withholds_it(data, monkeypatch):
+    from flowpydisk import data_files
+
+    monkeypatch.setattr(data_files.httpx, "put", lambda *a, **kw: httpx.Response(200))
+    began = {"id": "f", "name": "a.txt", "status": "pending", "scope": SCOPE}
+    monkeypatch.setattr(data.files, "begin", lambda *a, **kw: {"file": began, "upload_url": "https://s.example/x"})
+    monkeypatch.setattr(data.files, "complete", lambda *a: {"id": "f", "status": "ready", "content_withheld": True})
+    assert data.files.upload(WS, b"x", name="a.txt") == {**began, "status": "ready"}
+
+
+def test_workspace_settings(data, srv):
+    data.workspaces.create("A", scopes="required")
+    assert _body(srv) == {"label": "A", "scopes": "required"}
+    data.workspaces.require_scopes(WS)
+    assert srv.last.method == "PATCH" and _body(srv) == {"scopes": "required"}
+    data.workspaces.set_links(WS, types=[], similar=True)
+    assert _body(srv) == {"links": {"types": [], "similar": True}}
+    data.workspaces.set_descriptions(WS, images=False)
+    assert _body(srv) == {"descriptions": {"images": False}}
+
+
+def test_a_fact_is_written(data, srv):
+    data.memories.create(WS, "Acme", "Acme pays late.", valid_from=datetime(2026, 1, 2, tzinfo=UTC), items=[ORDER])
+    assert srv.last.method == "POST" and srv.last.url.path == f"/data/v1/workspaces/{WS}/memories"
+    assert _body(srv) == {
+        "subject": "Acme",
+        "statement": "Acme pays late.",
+        "valid_from": "2026-01-02T00:00:00+00:00",
+        "items": [ORDER],
+    }
+
+
+def test_links(data, srv):
+    base = f"/data/v1/workspaces/{WS}/links"
+    data.links.create(WS, ORDER, {"file_id": "f"}, "about", version=3)
+    assert (srv.last.method, srv.last.url.path) == ("POST", base)
+    assert _body(srv) == {"from": ORDER, "to": {"file_id": "f"}, "type": "about", "version": 3}
+    data.links.batch(WS, [{"from": ORDER}])
+    assert srv.last.url.path == f"{base}/batch" and _body(srv) == {"links": [{"from": ORDER}]}
+    data.links.list(WS, ORDER, types=["a", "b"], limit=5)
+    assert srv.last.url.path == base and srv.last.url.params.get_list("type") == ["a", "b"]
+    assert srv.last.url.params["external_id"] == "o-1" and srv.last.url.params["limit"] == "5"
+    data.links.follow(WS, ORDER, steps=2)
+    assert srv.last.url.path == f"{base}/follow" and _body(srv) == {"from": ORDER, "steps": 2}
+    data.links.get(WS, "l")
+    assert (srv.last.method, srv.last.url.path) == ("GET", f"{base}/l")
+    data.links.delete(WS, "l")
+    assert (srv.last.method, srv.last.url.path) == ("DELETE", f"{base}/l")
+
+
+def test_describe_sends_only_what_was_given(data, srv):
+    data.workspaces.describe(WS, collection="orders", estimate_only=True, idempotency_key="k1")
+    assert (srv.last.method, srv.last.url.path) == ("POST", f"/data/v1/workspaces/{WS}/describe")
+    assert json.loads(srv.last.content) == {"collection": "orders", "estimate_only": True}
+    assert srv.last.headers["Idempotency-Key"] == "k1"
+    data.workspaces.describe(WS, all=True, accept_estimate=True)
+    assert json.loads(srv.last.content) == {"all": True, "accept_estimate": True}
+
+
+def test_usage_of_a_workspace_by_boundary(data, srv):
+    data.usage(workspace_id=WS, by_boundary=True)
+    assert dict(srv.last.url.params) == {"workspace_id": WS, "group_by": "boundary"}
+    data.usage()
+    assert not srv.last.url.params
+
+
+def test_erase_names_one_thing_twice(data, srv):
+    data.workspaces.erase(WS, boundary="account:42", confirm="account:42")
+    assert (srv.last.method, srv.last.url.path) == ("POST", f"/data/v1/workspaces/{WS}/erase")
+    assert json.loads(srv.last.content) == {"boundary": "account:42", "confirm": "account:42"}
+    data.workspaces.erase(WS, label="user:7", confirm="user:7")
+    assert json.loads(srv.last.content) == {"label": "user:7", "confirm": "user:7"}
+    for named in ({}, {"boundary": "a", "label": "b"}):
+        with pytest.raises(ValueError):
+            data.workspaces.erase(WS, confirm="a", **named)
+
+
+def test_waiting_for_a_job(data, srv, monkeypatch):
+    monkeypatch.setattr("flowpydisk.data_jobs.time.sleep", lambda s: None)
+    srv.replies[:] = [
+        httpx.Response(200, json={"id": "j", "state": s}) for s in ("pending", "running", "needs_credits")
+    ]
+    assert data.jobs.wait(WS, "j")["state"] == "needs_credits"
+    srv.replies[:] = [httpx.Response(200, json={"id": "j", "state": "running"})]
+    with pytest.raises(FlowpyDiskError) as err:
+        data.jobs.wait(WS, "j", timeout=0)
+    assert err.value.code == "job_not_finished" and err.value.detail["state"] == "running"
+    data.jobs.list(WS, limit=2)
+    assert srv.last.url.path == f"/data/v1/workspaces/{WS}/jobs" and srv.last.url.params["limit"] == "2"

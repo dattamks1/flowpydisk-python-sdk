@@ -21,6 +21,12 @@ release may break the API.
 - `auth.create_send`, which emails a sign-in code, and `auth.create_second_step_send` and `auth.create_second_step_verify` for two-step sign-in.
 - `Data`: `memories.update` and `memories.delete`, and the error `FactNotCurrentError` with `current_id`.
 - `Data`: `workspaces.wait_until_ready`, which waits for a new workspace's storage.
+- `Data`, scopes: `workspaces.create(..., scopes="required")`, `workspaces.require_scopes`, `scope=` on what you write, and `as_reader` for a client that reads as one of your customers.
+- `Data`: `links` (create, batch, list, iter, follow, get, delete) and `workspaces.set_links`.
+- `Data`: `memories.create`, which writes your own facts.
+- `Data`: `workspaces.describe` and `workspaces.set_descriptions` for written descriptions and tags, `workspaces.erase` to delete everything of one boundary or label, and `jobs` (list, get, wait).
+- `Data`: `workspaces.restore`, and `workspaces.list(deleted=True)`.
+- `Data.search`: filters by tag and along links, and each hit's links. `usage`: split by boundary, and for one workspace.
 - `Data.search`: `full_text`, `min_score`, `include_facts`, `facts_limit` and `fold`. `memories.search`: `min_score` and `fold`.
 
 ## [0.1.03] - 2026-12-20

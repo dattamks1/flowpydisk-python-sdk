@@ -66,17 +66,20 @@ class DataFiles:
         external_ref: str | None = None,
         tags: list[str] | None = None,
         metadata: dict | None = None,
+        scope: dict | None = None,
         idempotency_key: str | None = None,
     ) -> dict:
         """Start an upload: ``{file, upload_url}``. PUT exactly ``size_bytes`` of ``content_type`` to the URL.
 
-        With ``idempotency_key`` the call is retried and still starts one upload (M8972)."""
+        ``scope`` says who may read the file, ``{"boundary": "account:42", "visible_to": ["user:7"]}``, in a
+        workspace that requires scopes. With ``idempotency_key`` the call is retried and still starts one upload (M8972)."""
         body: dict[str, Any] = {"name": name, "size_bytes": size_bytes}
         for key, value in (
             ("content_type", content_type),
             ("external_ref", external_ref),
             ("tags", tags),
             ("metadata", metadata),
+            ("scope", scope),
         ):
             if value is not None:
                 body[key] = value
@@ -97,6 +100,7 @@ class DataFiles:
         external_ref: str | None = None,
         tags: list[str] | None = None,
         metadata: dict | None = None,
+        scope: dict | None = None,
     ) -> dict:
         """Begin, PUT the bytes, complete: the ready file. ``source`` is a path or the bytes themselves.
 
@@ -120,6 +124,7 @@ class DataFiles:
             external_ref=external_ref,
             tags=tags,
             metadata=metadata,
+            scope=scope,
         )
         response = httpx.put(
             ticket["upload_url"],
@@ -133,7 +138,12 @@ class DataFiles:
                 status=response.status_code,
                 response=response,
             )
-        return self.complete(workspace_id, ticket["file"]["id"])
+        done = self.complete(workspace_id, ticket["file"]["id"])
+        if done.get("content_withheld") and not ticket["file"].get("content_withheld"):
+            # Completing a file is a write on one that is there already, so its reply holds the states only. Its
+            # content is what this call just began.
+            done = {**ticket["file"], **{k: v for k, v in done.items() if k != "content_withheld"}}
+        return done
 
     def get(self, workspace_id: str, file_id: str) -> dict:
         return self._c.request("GET", self._one(workspace_id, file_id))
@@ -189,8 +199,9 @@ class DataFiles:
         metadata: dict | None = None,
         if_version: int | None = None,
         index: bool | _Unset | None = UNSET,
+        scope: dict | None = None,
     ) -> dict:
-        """Change name, tags or metadata. A field left out stays, an empty list or dict clears it.
+        """Change name, tags, metadata or scope. A field left out stays, an empty list or dict clears it.
 
         ``index`` is the file's own indexing setting: True or False beats its type's and the workspace's,
         None follows them, and leaving it out changes nothing. True on audio or video raises a 422
@@ -199,7 +210,13 @@ class DataFiles:
         With ``if_version`` a file at another version raises `VersionConflict` (``.current`` is the stored file)."""
         body = {
             k: v
-            for k, v in (("name", name), ("tags", tags), ("metadata", metadata), ("if_version", if_version))
+            for k, v in (
+                ("name", name),
+                ("tags", tags),
+                ("metadata", metadata),
+                ("scope", scope),
+                ("if_version", if_version),
+            )
             if v is not None
         }
         if not isinstance(index, _Unset):
