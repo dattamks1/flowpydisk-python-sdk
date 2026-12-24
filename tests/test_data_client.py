@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -25,6 +26,7 @@ from flowpydisk._errors import (
     CapabilityOff,
     CollectionModeConflict,
     ExternalRefTaken,
+    FactNotCurrentError,
     Forbidden,
     InvalidCredentials,
     OutOfCredits,
@@ -660,8 +662,47 @@ def test_search_sends_only_what_was_given(data, srv):
         "limit": 5,
         "filter": {"kinds": ["record"], "collections": ["notes"], "file_ids": ["f1"]},
     }
+    data.search(WS, "fox", full_text=True)
+    assert srv.body() == {"query": "fox", "full_text": True}
+    data.search(WS, "fox", full_text=False)
+    assert srv.body() == {"query": "fox", "full_text": False}
     data.search(WS, "fox", idempotency_key="k1")
     assert srv.last.headers["Idempotency-Key"] == "k1"
+
+
+def test_search_sends_min_score_only_when_given(data, srv):
+    data.search(WS, "fox")
+    assert "min_score" not in srv.body()
+    data.search(WS, "fox", min_score=0.45)
+    assert srv.body() == {"query": "fox", "min_score": 0.45}
+    data.search(WS, "fox", min_score=0)
+    assert srv.body() == {"query": "fox", "min_score": 0}
+
+
+def test_memories_search_sends_min_score_only_when_given(data, srv):
+    data.memories.search(WS, "x")
+    assert "min_score" not in srv.body()
+    data.memories.search(WS, "x", min_score=0.45)
+    assert srv.body() == {"query": "x", "min_score": 0.45}
+
+
+def test_search_sends_include_facts_facts_limit_and_fold_only_when_given(data, srv):
+    """M8991: facts and passages in one call, M8990: fold."""
+    data.search(WS, "fox")
+    assert srv.body() == {"query": "fox"}
+    data.search(WS, "fox", include_facts=True, facts_limit=5, fold=False)
+    assert srv.body() == {"query": "fox", "include_facts": True, "facts_limit": 5, "fold": False}
+    data.search(WS, "fox", include_facts=False)
+    assert srv.body() == {"query": "fox", "include_facts": False}
+
+
+def test_memories_search_sends_fold_only_when_given(data, srv):
+    data.memories.search(WS, "x")
+    assert "fold" not in srv.body()
+    data.memories.search(WS, "x", fold=False)
+    assert srv.body() == {"query": "x", "fold": False}
+    data.memories.search(WS, "x", fold=True)
+    assert srv.body() == {"query": "x", "fold": True}
 
 
 # -- facts (memories) ---------------------------------------------------
@@ -697,6 +738,57 @@ def test_memories_iter_follows_next_cursor(data, srv):
 def test_memories_get_by_id(data, srv):
     data.memories.get(WS, "f-1")
     assert srv.last.method == "GET" and path(srv) == f"/data/v1/workspaces/{WS}/memories/f-1"
+
+
+def test_memories_update_sends_only_what_was_given(data, srv):
+    data.memories.update(WS, "f-1", statement="new")
+    assert srv.last.method == "PATCH" and path(srv) == f"/data/v1/workspaces/{WS}/memories/f-1"
+    assert srv.body() == {"statement": "new"}
+    data.memories.update(WS, "f-1", subject="s", valid_from="2026-03-01")
+    assert srv.body() == {"subject": "s", "valid_from": "2026-03-01"}
+
+
+def test_memories_update_clears_a_date_with_none_and_sends_a_datetime_as_iso(data, srv):
+    data.memories.update(WS, "f-1", valid_from=None, valid_to=datetime(2026, 4, 1, 10, 0, tzinfo=UTC))
+    assert srv.body() == {"valid_from": None, "valid_to": "2026-04-01T10:00:00+00:00"}
+
+
+def test_memories_update_not_current_is_a_409_with_the_current_id(data, srv):
+    srv.reply(409, {"code": "fact_not_current", "detail": "Edit the current version.", "current_id": "f-2"})
+    with pytest.raises(FlowpyDiskError) as err:
+        data.memories.update(WS, "f-1", statement="x")
+    assert err.value.status == 409 and err.value.code == "fact_not_current"
+    assert err.value.response.json()["current_id"] == "f-2"
+
+
+def test_memories_update_not_current_raises_the_typed_error_with_current_id(data, srv):
+    srv.reply(409, {"code": "fact_not_current", "detail": "Edit the current version.", "current_id": "f-2"})
+    with pytest.raises(FactNotCurrentError) as err:
+        data.memories.update(WS, "f-1", statement="x")
+    assert isinstance(err.value, FlowpyDiskError)
+    assert err.value.current_id == "f-2" and err.value.status == 409 and err.value.code == "fact_not_current"
+
+
+def test_a_fact_not_current_reply_without_an_id_has_current_id_none(data, srv):
+    srv.reply(409, {"code": "fact_not_current", "detail": "x"})
+    with pytest.raises(FactNotCurrentError) as err:
+        data.memories.update(WS, "f-1", statement="x")
+    assert err.value.current_id is None
+
+
+def test_fact_not_current_error_is_exported_from_the_package():
+    import flowpydisk
+
+    assert "FactNotCurrentError" in flowpydisk.__all__ and flowpydisk.FactNotCurrentError is FactNotCurrentError
+
+
+def test_memories_delete_sends_a_delete_and_a_second_is_not_found(data, srv):
+    srv.reply(204)
+    assert data.memories.delete(WS, "f-1") is None
+    assert srv.last.method == "DELETE" and path(srv) == f"/data/v1/workspaces/{WS}/memories/f-1"
+    srv.reply(404, {"code": "not_found", "detail": "No such fact."})
+    with pytest.raises(NotFound):
+        data.memories.delete(WS, "f-1")
 
 
 def test_memories_search_sends_only_what_was_given(data, srv):

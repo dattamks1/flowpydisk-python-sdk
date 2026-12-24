@@ -158,6 +158,15 @@ class VersionConflict(FlowpyDiskError):
         self.current = current
 
 
+class FactNotCurrentError(FlowpyDiskError):
+    """409 `fact_not_current`: the fact id names a version an edit replaced. ``current_id`` is the version to edit,
+    or None when the reply carried none."""
+
+    def __init__(self, message: str, *, current_id: str | None = None, **kw: Any) -> None:
+        super().__init__(message, **kw)
+        self.current_id = current_id
+
+
 #: Data API ``code`` -> class. Unknown codes fall back to the status mapping.
 BY_DATA_CODE: dict[str, type[FlowpyDiskError]] = {
     "invalid_credentials": InvalidCredentials,
@@ -169,6 +178,7 @@ BY_DATA_CODE: dict[str, type[FlowpyDiskError]] = {
     "collection_mode_conflict": CollectionModeConflict,
     "external_ref_taken": ExternalRefTaken,
     "version_conflict": VersionConflict,
+    "fact_not_current": FactNotCurrentError,
 }
 
 __all__ = [
@@ -177,6 +187,7 @@ __all__ = [
     "CapabilityOff",
     "CollectionModeConflict",
     "ExternalRefTaken",
+    "FactNotCurrentError",
     "FlowpyDiskError",
     "Forbidden",
     "InvalidCredentials",

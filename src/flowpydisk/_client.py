@@ -15,7 +15,7 @@ from urllib.parse import urljoin
 
 import httpx
 
-from ._errors import BY_STATUS, FlowpyDiskError, Throttled, VersionConflict
+from ._errors import BY_STATUS, FactNotCurrentError, FlowpyDiskError, Throttled, VersionConflict
 from ._generated.operations import ALIASES, NAMESPACES
 from ._version import __version__
 from .files import Files
@@ -200,6 +200,8 @@ class _HttpClient:
             raise Throttled(message, retry_after=_retry_after(response), **kw)
         if cls is VersionConflict:
             kw["current"] = body.get("current") if isinstance(body, dict) else None
+        if cls is FactNotCurrentError:
+            kw["current_id"] = body.get("current_id") if isinstance(body, dict) else None
         raise cls(message, **kw)
 
 
