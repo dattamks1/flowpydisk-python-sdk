@@ -7,6 +7,22 @@ release may break the API.
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** nine `workspaces` operations. An API key can no longer make these calls, so do them in the FlowpyDisk web app: `delete_workspaces`, `transfer_ownership_workspaces`, `update_members` (change a role), `delete_members` (remove a member), `invites_workspaces` (send an invitation), `resend_invites`, `get_code_invites`, `code_invites` and `get_link_invites`.
+- **Breaking:** `auth.create_sign_in_code`. Sign-in by WhatsApp code has ended. Use the emailed code below.
+
+### Changed
+
+- **Breaking:** `auth.create_verify` now checks an emailed sign-in code (`POST /auth/email-code/verify`). It used to check a WhatsApp code.
+
+### Added
+
+- `auth.create_send`, which emails a sign-in code, and `auth.create_second_step_send` and `auth.create_second_step_verify` for two-step sign-in.
+- `Data`: `memories.update` and `memories.delete`, and the error `FactNotCurrentError` with `current_id`.
+- `Data`: `workspaces.wait_until_ready`, which waits for a new workspace's storage.
+- `Data.search`: `full_text`, `min_score`, `include_facts`, `facts_limit` and `fold`. `memories.search`: `min_score` and `fold`.
+
 ## [0.1.03] - 2026-12-20
 
 PyPI lists this release as 0.1.3 (it drops the leading zero). It adds a second client, `Data`, for the developer data API.

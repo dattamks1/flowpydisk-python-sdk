@@ -6,6 +6,7 @@
     ws = data.workspaces.create("Acme", external_ref="cust-1")
     data.collections.put(ws["id"], "orders", "store")
     data.records.put(ws["id"], "orders", "o-1", {"total": 5}, tags=["new"])
+    data.workspaces.wait_until_ready(ws["id"])   # storage is made in the background
     data.files.upload(ws["id"], "report.pdf")
 
 One SDK, two clients: `FlowpyDisk` (also `App`) is the app API, `Data` is this.
@@ -21,6 +22,7 @@ it is listed in ``CONSOLE_ONLY``.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
@@ -72,6 +74,8 @@ OPERATION_METHODS = {
     "data_create_workspaces_search": "search",
     "data_list_workspaces_memories": "memories.list",
     "data_get_workspaces_memories": "memories.get",
+    "data_update_workspaces_memories": "memories.update",
+    "data_delete_workspaces_memories": "memories.delete",
     "data_create_workspaces_memories_search": "memories.search",
     "data_create_workspaces_memories_extract": "memories.extract",
     "data_list_backups": "backups.list_all",
@@ -95,8 +99,19 @@ CONSOLE_ONLY = frozenset(
 
 #: Public methods that are conveniences over listed operations, not operations.
 HELPERS = frozenset(
-    {"workspaces.set_indexing", "workspaces.set_facts", "workspaces.iter", "records.iter", "files.iter", "files.upload"}
+    {
+        "workspaces.set_indexing",
+        "workspaces.set_facts",
+        "workspaces.iter",
+        "workspaces.wait_until_ready",
+        "records.iter",
+        "files.iter",
+        "files.upload",
+    }
 )
+
+#: Storage statuses that waiting never turns into ``ready``: given up at once (M8973).
+STORAGE_NEVER_READY = frozenset({"failed", "none", "removed"})
 
 MODES = ("store", "sync")
 
@@ -137,6 +152,40 @@ class Workspaces:
 
     def get(self, workspace_id: str) -> dict:
         return self._c.request("GET", f"workspaces/{seg(workspace_id)}")
+
+    def wait_until_ready(self, workspace_id: str, *, timeout: float = 60.0, interval: float = 1.0) -> dict:
+        """Poll `get` until the workspace's ``storage.status`` is ``ready``, and return the workspace (M8973).
+
+        A new workspace's storage is made in the background, usually in under 30 s, and a file call before then
+        is refused 409 ``storage_not_ready``. This waits ``interval`` seconds between reads, never past
+        ``timeout``. It raises `FlowpyDiskError` with ``code`` ``storage_not_ready`` and the last workspace read
+        as ``detail``: at once on ``failed``, ``none`` or ``removed`` (waiting will not help), and on timeout
+        (``detail["storage"]["status"]`` is then still ``pending``). Any other status is waited on. An API error
+        on the read (a 404, say) is raised as it came."""
+        if timeout < 0:
+            raise ValueError("timeout must be 0 or more seconds.")
+        if interval <= 0:
+            raise ValueError("interval must be more than 0 seconds.")
+        deadline = time.monotonic() + timeout
+        while True:
+            ws = self.get(workspace_id)
+            status = (ws.get("storage") or {}).get("status")
+            if status == "ready":
+                return ws
+            if status in STORAGE_NEVER_READY:
+                raise FlowpyDiskError(
+                    f"Workspace {workspace_id} storage is {status}, so it will not become ready.",
+                    code="storage_not_ready",
+                    detail=ws,
+                )
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise FlowpyDiskError(
+                    f"Workspace {workspace_id} storage was not ready within {timeout:g} s (status {status}).",
+                    code="storage_not_ready",
+                    detail=ws,
+                )
+            time.sleep(min(interval, left))
 
     def rename(self, workspace_id: str, label: str) -> dict:
         return self._c.request("PATCH", f"workspaces/{seg(workspace_id)}", json={"label": label})
@@ -380,8 +429,9 @@ class Memories:
         include_superseded: bool | None = None,
     ) -> dict:
         """One page of current facts, oldest first: ``{results, next_cursor, has_more}``. Each fact has its
-        ``sources`` (the file or record, the passage and the quote). ``item_id`` or ``file_id`` keeps facts with a
-        source there. Superseded versions are hidden unless ``include_superseded``. A read key may call it."""
+        ``sources`` (the file or record, the passage and the quote) and ``said_on``, the ``Session date:`` its source
+        opens with (the earliest of several, ``None`` when none), with ``said_last`` only when its sources name more
+        than one day. ``item_id`` or ``file_id`` keeps facts with a source there. Superseded versions are hidden unless ``include_superseded``. A read key may call it."""
         params = {
             k: v
             for k, v in (
@@ -406,8 +456,39 @@ class Memories:
                 return
 
     def get(self, workspace_id: str, fact_id: str) -> dict:
-        """One fact by id, any version of it (a superseded one is still readable here)."""
+        """One fact by id, any version of it (a superseded one is still readable here, a deleted one is not)."""
         return self._c.request("GET", f"workspaces/{seg(workspace_id)}/memories/{seg(fact_id)}")
+
+    def update(
+        self,
+        workspace_id: str,
+        fact_id: str,
+        *,
+        statement: str | None = None,
+        subject: str | None = None,
+        valid_from: str | datetime | _Unset | None = UNSET,
+        valid_to: str | datetime | _Unset | None = UNSET,
+    ) -> dict:
+        """Edit a fact: answers the new version, a new ``id`` and ``version`` in the same ``lineage_id``, with the same
+        sources. The old version becomes ``superseded``. Only what is given is sent: a date left out stays, and None
+        clears it. A date is an ISO 8601 string or a ``datetime``.
+
+        Only the current version can be edited: an older id raises `FactNotCurrentError` (a
+        `FlowpyDiskError`, 409, code ``fact_not_current``), and ``err.current_id`` is the version to edit. A statement is
+        at most 2,000 characters (more is a 400 `InvalidRequest`). An edit and a delete cost one record write each, which
+        has no price today, so an edit pays only the embedding of its new statement and a delete is free. An edit that
+        changes nothing costs none. When nothing would
+        change the fact comes back as it is. A read key cannot call it."""
+        body: dict[str, Any] = {k: v for k, v in (("statement", statement), ("subject", subject)) if v is not None}
+        for name, value in (("valid_from", valid_from), ("valid_to", valid_to)):
+            if not isinstance(value, _Unset):
+                body[name] = value.isoformat() if isinstance(value, datetime) else value
+        return self._c.request("PATCH", f"workspaces/{seg(workspace_id)}/memories/{seg(fact_id)}", json=body)
+
+    def delete(self, workspace_id: str, fact_id: str) -> None:
+        """Delete a fact, every version of it, whichever version ``fact_id`` names. It leaves every read at once.
+        A later read of its file or record does not bring it back. Deleting it again raises `NotFound`."""
+        return self._c.request("DELETE", f"workspaces/{seg(workspace_id)}/memories/{seg(fact_id)}")
 
     def search(
         self,
@@ -420,15 +501,28 @@ class Memories:
         collections: list[str] | None = None,
         file_ids: list[str] | None = None,
         include_superseded: bool | None = None,
+        min_score: float | None = None,
+        fold: bool | None = None,
         idempotency_key: str | None = None,
     ) -> dict:
-        """Search facts: ``{results, mode}``, each hit ``{score, fact}``. The same request as ``Data.search``.
+        """Search facts: ``{results, mode}``, each hit ``{score, fact, folded}``. The same request as ``Data.search``.
 
         ``semantic`` is charged in credits and is a 402 at zero credits. ``auto`` (default) at zero runs as
         ``keyword`` and the returned ``mode`` says which ran. A fact waiting for its vector is found by keyword.
-        The filters keep facts with a source in those files, collections or kinds. A read key may call it."""
+        The filters keep facts with a source in those files, collections or kinds. No relevance floor unless
+        ``min_score`` (0 to 1) is given, which drops meaning hits under it and never a keyword hit.
+        Near-identical facts fold by default: a hit of the same subject whose vector is at least 0.95 alike and
+        whose statement has the same numbers, dates, names and negation folds into the better ranked one, which
+        lists it in ``folded`` (``{id, statement}``), and the list is filled to ``limit`` (1 to 200, default 10) from the next distinct
+        facts. ``fold=False`` returns every hit with no ``folded`` field. A read key may call it."""
         body: dict[str, Any] = {"query": query}
-        for key, value in (("mode", mode), ("limit", limit), ("include_superseded", include_superseded)):
+        for key, value in (
+            ("mode", mode),
+            ("limit", limit),
+            ("include_superseded", include_superseded),
+            ("min_score", min_score),
+            ("fold", fold),
+        ):
             if value is not None:
                 body[key] = value
         flt = {
@@ -520,6 +614,11 @@ class Data(_HttpClient):
         kinds: list[str] | None = None,
         collections: list[str] | None = None,
         file_ids: list[str] | None = None,
+        full_text: bool | None = None,
+        min_score: float | None = None,
+        include_facts: bool | None = None,
+        facts_limit: int | None = None,
+        fold: bool | None = None,
         idempotency_key: str | None = None,
     ) -> dict:
         """Search what is indexed in a workspace: ``{results, mode}``, each hit ``{score, item, passage}``.
@@ -528,12 +627,26 @@ class Data(_HttpClient):
         search is charged in credits and ``semantic`` is a 402 at zero credits. ``auto`` at zero runs as
         ``keyword`` and the returned ``mode`` says which ran.
         ``file_ids`` narrows files and ``collections`` narrows records (naming both searches either), ``kinds``
-        (``data_file``, ``record``) narrows what is left. ``limit`` is 1 to 50, default 10. A read key may call it."""
+        (``data_file``, ``record``) narrows what is left. ``limit`` is 1 to 50, default 10.
+        Each passage text is cut to 600 characters unless ``full_text`` is ``True``, which returns it whole.
+        There is no relevance floor: the top ``limit`` hits come back by rank. ``min_score`` (0 to 1) drops
+        meaning hits under that similarity, in ``semantic`` and in the meaning half of ``auto``. Keyword hits
+        have no similarity and are never dropped by it. A read key may call it.
+        ``include_facts=True`` also returns the workspace's facts for the same question as ``facts`` (hits as
+        ``memories.search`` returns them, ``facts_limit`` 1 to 200, default 10, ``fold`` as there), on one
+        embedded query and one charge. It needs the ``facts`` capability."""
         body: dict[str, Any] = {"query": query}
-        if mode is not None:
-            body["mode"] = mode
-        if limit is not None:
-            body["limit"] = limit
+        for key, value in (
+            ("mode", mode),
+            ("limit", limit),
+            ("full_text", full_text),
+            ("min_score", min_score),
+            ("include_facts", include_facts),
+            ("facts_limit", facts_limit),
+            ("fold", fold),
+        ):
+            if value is not None:
+                body[key] = value
         flt = {
             k: v for k, v in (("kinds", kinds), ("collections", collections), ("file_ids", file_ids)) if v is not None
         }

@@ -1,6 +1,6 @@
 """Generated from the FlowpyDisk OpenAPI spec. DO NOT EDIT.
 
-825 operations across 37 namespaces.
+818 operations across 37 namespaces.
 
 The generator lives in the FlowpyDisk source repo, and a test there fails
 if this file and the spec disagree. Changes here are made by regenerating,
@@ -127,7 +127,7 @@ class ActivityOps(_Namespace):
 
 
 class AuthOps(_Namespace):
-    """46 operations."""
+    """48 operations."""
 
     def list_challenge(self, **params: Any) -> Any:
         """How to sign in to THIS deployment
@@ -149,6 +149,24 @@ class AuthOps(_Namespace):
         ``GET /auth/devices``
         """
         return self._c.request("GET", "auth/devices", params=params)
+
+    def create_send(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
+        """Sign in with an emailed code, step 1 - ask for a code (4z253)
+
+        ``POST /auth/email-code/send``
+        """
+        return self._c.request(
+            "POST", "auth/email-code/send", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
+        )
+
+    def create_verify(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
+        """Sign in with an emailed code, step 2 - the code, for Cognito's custom challenge (4z253)
+
+        ``POST /auth/email-code/verify``
+        """
+        return self._c.request(
+            "POST", "auth/email-code/verify", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
+        )
 
     def create_join(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
         """Join FlowpyDisk with an existing INVRSYS login (D5)
@@ -232,7 +250,7 @@ class AuthOps(_Namespace):
         return self._c.request("GET", "auth/phone/", params=params)
 
     def create_change(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
-        """Confirm it is you before Change number (4z31)
+        """Confirm it is you before Change number (4z31), or change it with two codes while two-step sign-in is on (M9118)
 
         ``POST /auth/phone/change``
         """
@@ -247,24 +265,6 @@ class AuthOps(_Namespace):
         """
         return self._c.request(
             "POST", "auth/phone/code", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
-        )
-
-    def create_sign_in_code(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
-        """Passwordless sign-in, step 1 - a code on WhatsApp (4z30)
-
-        ``POST /auth/phone/sign-in/code``
-        """
-        return self._c.request(
-            "POST", "auth/phone/sign-in/code", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
-        )
-
-    def create_verify(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
-        """Passwordless sign-in, step 2 - the code, for Cognito's custom challenge (4z30)
-
-        ``POST /auth/phone/sign-in/verify``
-        """
-        return self._c.request(
-            "POST", "auth/phone/sign-in/verify", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
         )
 
     def create_snooze(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
@@ -295,12 +295,30 @@ class AuthOps(_Namespace):
         )
 
     def create_register(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
-        """Register (email/password)
+        """Register (email, with or without a password)
 
         ``POST /auth/register``
         """
         return self._c.request(
             "POST", "auth/register", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
+        )
+
+    def create_second_step_send(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
+        """Sign-in step - send the WhatsApp code (M9002)
+
+        ``POST /auth/second-step/send``
+        """
+        return self._c.request(
+            "POST", "auth/second-step/send", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
+        )
+
+    def create_second_step_verify(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
+        """Sign-in step - the WhatsApp code opens the session (M9002)
+
+        ``POST /auth/second-step/verify``
+        """
+        return self._c.request(
+            "POST", "auth/second-step/verify", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
         )
 
     def create_session(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
@@ -8765,7 +8783,7 @@ class WebhooksOps(_Namespace):
 
 
 class WorkspacesOps(_Namespace):
-    """33 operations."""
+    """24 operations."""
 
     def get_invites(self, token: str, **params: Any) -> Any:
         """What this invitation is for, before accepting it
@@ -8842,15 +8860,6 @@ class WorkspacesOps(_Namespace):
             "POST", "workspaces/join", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
         )
 
-    def delete_workspaces(self, workspace_id: str, *, idempotency_key: str | None = None, **params: Any) -> Any:
-        """Delete a workspace and everything in it
-
-        ``DELETE /workspaces/{workspace_id}``
-        """
-        return self._c.request(
-            "DELETE", f"workspaces/{workspace_id}", headers={"Idempotency-Key": idempotency_key}, params=params
-        )
-
     def get_workspaces(self, workspace_id: str, **params: Any) -> Any:
         """Read one workspace
 
@@ -8911,21 +8920,6 @@ class WorkspacesOps(_Namespace):
         """
         return self._c.request("GET", f"workspaces/{workspace_id}/invites", params=params)
 
-    def invites_workspaces(
-        self, workspace_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
-    ) -> Any:
-        """Invite somebody by email
-
-        ``POST /workspaces/{workspace_id}/invites``
-        """
-        return self._c.request(
-            "POST",
-            f"workspaces/{workspace_id}/invites",
-            json=json,
-            headers={"Idempotency-Key": idempotency_key},
-            params=params,
-        )
-
     def delete_invites(
         self, workspace_id: str, invite_id: str, *, idempotency_key: str | None = None, **params: Any
     ) -> Any:
@@ -8950,50 +8944,6 @@ class WorkspacesOps(_Namespace):
         return self._c.request(
             "DELETE",
             f"workspaces/{workspace_id}/invites/{invite_id}/code",
-            headers={"Idempotency-Key": idempotency_key},
-            params=params,
-        )
-
-    def get_code_invites(self, workspace_id: str, invite_id: str, **params: Any) -> Any:
-        """A pending invitation's short join code
-
-        ``GET /workspaces/{workspace_id}/invites/{invite_id}/code``
-        """
-        return self._c.request("GET", f"workspaces/{workspace_id}/invites/{invite_id}/code", params=params)
-
-    def code_invites(
-        self, workspace_id: str, invite_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
-    ) -> Any:
-        """Make a new join code for a pending invitation
-
-        ``POST /workspaces/{workspace_id}/invites/{invite_id}/code``
-        """
-        return self._c.request(
-            "POST",
-            f"workspaces/{workspace_id}/invites/{invite_id}/code",
-            json=json,
-            headers={"Idempotency-Key": idempotency_key},
-            params=params,
-        )
-
-    def get_link_invites(self, workspace_id: str, invite_id: str, **params: Any) -> Any:
-        """The link a pending invitation's email carries
-
-        ``GET /workspaces/{workspace_id}/invites/{invite_id}/link``
-        """
-        return self._c.request("GET", f"workspaces/{workspace_id}/invites/{invite_id}/link", params=params)
-
-    def resend_invites(
-        self, workspace_id: str, invite_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
-    ) -> Any:
-        """Send a pending invitation again
-
-        ``POST /workspaces/{workspace_id}/invites/{invite_id}/resend``
-        """
-        return self._c.request(
-            "POST",
-            f"workspaces/{workspace_id}/invites/{invite_id}/resend",
-            json=json,
             headers={"Idempotency-Key": idempotency_key},
             params=params,
         )
@@ -9042,35 +8992,6 @@ class WorkspacesOps(_Namespace):
         """
         return self._c.request("GET", f"workspaces/{workspace_id}/members", params=params)
 
-    def delete_members(
-        self, workspace_id: str, user_id: str, *, idempotency_key: str | None = None, **params: Any
-    ) -> Any:
-        """Remove somebody from the workspace
-
-        ``DELETE /workspaces/{workspace_id}/members/{user_id}``
-        """
-        return self._c.request(
-            "DELETE",
-            f"workspaces/{workspace_id}/members/{user_id}",
-            headers={"Idempotency-Key": idempotency_key},
-            params=params,
-        )
-
-    def update_members(
-        self, workspace_id: str, user_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
-    ) -> Any:
-        """Change somebody's role
-
-        ``PATCH /workspaces/{workspace_id}/members/{user_id}``
-        """
-        return self._c.request(
-            "PATCH",
-            f"workspaces/{workspace_id}/members/{user_id}",
-            json=json,
-            headers={"Idempotency-Key": idempotency_key},
-            params=params,
-        )
-
     def update_storage_cap_members(
         self, workspace_id: str, user_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
     ) -> Any:
@@ -9107,21 +9028,6 @@ class WorkspacesOps(_Namespace):
         ``GET /workspaces/{workspace_id}/storage-by-person``
         """
         return self._c.request("GET", f"workspaces/{workspace_id}/storage-by-person", params=params)
-
-    def transfer_ownership_workspaces(
-        self, workspace_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
-    ) -> Any:
-        """Hand ownership to another member
-
-        ``POST /workspaces/{workspace_id}/transfer-ownership``
-        """
-        return self._c.request(
-            "POST",
-            f"workspaces/{workspace_id}/transfer-ownership",
-            json=json,
-            headers={"Idempotency-Key": idempotency_key},
-            params=params,
-        )
 
 
 #: Attribute name -> namespace class. `FlowpyDisk.__init__` walks this, so a
