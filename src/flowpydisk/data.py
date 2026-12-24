@@ -21,6 +21,7 @@ it is listed in ``CONSOLE_ONLY``.
 
 from __future__ import annotations
 
+import copy
 import json
 import time
 from collections.abc import Iterator
@@ -34,6 +35,8 @@ from ._errors import BY_DATA_CODE, BY_STATUS, FlowpyDiskError
 from ._paths import seg
 from .data_backups import DataBackups
 from .data_files import UNSET, DataFiles, _Unset
+from .data_jobs import DataJobs
+from .data_links import DataLinks
 
 DEFAULT_DATA_BASE_URL = "https://app.flowpydisk.com/data/v1"
 
@@ -47,6 +50,7 @@ OPERATION_METHODS = {
     "data_get_workspaces": "workspaces.get",
     "data_update_workspaces": "workspaces.rename",
     "data_delete_workspaces": "workspaces.delete",
+    "data_create_workspaces_restore": "workspaces.restore",
     "data_list_collections": "collections.list",
     "data_get_collections": "collections.get",
     "data_update_collections": "collections.put",
@@ -73,11 +77,22 @@ OPERATION_METHODS = {
     "data_get_workspaces_index": "workspaces.index_status",
     "data_create_workspaces_search": "search",
     "data_list_workspaces_memories": "memories.list",
+    "data_create_workspaces_memories": "memories.create",
     "data_get_workspaces_memories": "memories.get",
     "data_update_workspaces_memories": "memories.update",
     "data_delete_workspaces_memories": "memories.delete",
     "data_create_workspaces_memories_search": "memories.search",
     "data_create_workspaces_memories_extract": "memories.extract",
+    "data_list_links": "links.list",
+    "data_create_links": "links.create",
+    "data_create_links_batch": "links.batch",
+    "data_create_links_follow": "links.follow",
+    "data_get_links": "links.get",
+    "data_delete_links": "links.delete",
+    "data_create_describe": "workspaces.describe",
+    "data_create_erase": "workspaces.erase",
+    "data_list_jobs": "jobs.list",
+    "data_get_jobs": "jobs.get",
     "data_list_backups": "backups.list_all",
     "data_list_workspace_backups": "backups.list",
     "data_get_workspace_backups": "backups.get",
@@ -88,12 +103,28 @@ OPERATION_METHODS = {
 CONSOLE_ONLY = frozenset(
     {
         "data_create_invites_accept",
+        "data_get_invites_mine",
         "data_create_account_owner_transfer",
         "data_create_credits_topup",
         "data_get_billing_profile",
         "data_put_billing_profile",
         "data_list_billing_invoices",
         "data_get_billing_invoice_pdf",
+        "data_list_accounts",
+        "data_list_keys",
+        "data_create_keys",
+        "data_delete_keys",
+        "data_list_members",
+        "data_update_members",
+        "data_delete_members",
+        "data_list_invites",
+        "data_create_invites",
+        "data_create_invites_resend",
+        "data_delete_invites",
+        "data_list_audit",
+        "data_get_audit_export",
+        "data_list_workspace_audit",
+        "data_get_workspace_audit_export",
     }
 )
 
@@ -102,6 +133,12 @@ HELPERS = frozenset(
     {
         "workspaces.set_indexing",
         "workspaces.set_facts",
+        "workspaces.require_scopes",
+        "workspaces.set_links",
+        "workspaces.set_descriptions",
+        "links.iter",
+        "jobs.wait",
+        "as_reader",
         "workspaces.iter",
         "workspaces.wait_until_ready",
         "records.iter",
@@ -121,6 +158,10 @@ def _versions(if_version: int | None, version: int | None) -> None:
         raise ValueError("Pass if_version (store collections) or version (sync collections), not both.")
 
 
+def _given(**values: Any) -> dict[str, Any]:
+    return {k: v for k, v in values.items() if v is not None}
+
+
 def _idem(key: str | None) -> dict:
     """The ``Idempotency-Key`` header for a create, or none. A keyed call is retried by the client."""
     return {"Idempotency-Key": key} if key else {}
@@ -130,9 +171,14 @@ class Workspaces:
     def __init__(self, client: Data):
         self._c = client
 
-    def list(self, page: int | None = None, page_size: int | None = None) -> dict:
-        """One page: ``{results, count, page, page_size, next_page}``."""
-        params = {k: v for k, v in (("page", page), ("page_size", page_size)) if v is not None}
+    def list(self, page: int | None = None, page_size: int | None = None, *, deleted: bool = False) -> dict:
+        """One page: ``{results, count, page, page_size, next_page}``.
+
+        ``deleted=True`` lists only the deleted workspaces that ``restore`` would still accept, newest delete
+        first, each with ``deleted_at`` and ``restorable_until``."""
+        params: dict[str, Any] = {k: v for k, v in (("page", page), ("page_size", page_size)) if v is not None}
+        if deleted:
+            params["deleted"] = "true"
         return self._c.request("GET", "workspaces", params=params)
 
     def iter(self, page_size: int | None = None) -> Iterator[dict]:
@@ -143,9 +189,20 @@ class Workspaces:
             yield from body.get("results", [])
             page = body.get("next_page")
 
-    def create(self, label: str, external_ref: str | None = None, *, idempotency_key: str | None = None) -> dict:
-        """A new workspace. With ``idempotency_key`` the call is retried and still makes one (M8972)."""
+    def create(
+        self,
+        label: str,
+        external_ref: str | None = None,
+        *,
+        scopes: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict:
+        """A new workspace. With ``idempotency_key`` the call is retried and still makes one (M8972).
+
+        ``scopes="required"`` makes every read of its content name a reader from the start (see `Data.as_reader`)."""
         body: dict[str, Any] = {"label": label}
+        if scopes is not None:
+            body["scopes"] = scopes
         if external_ref is not None:
             body["external_ref"] = external_ref
         return self._c.request("POST", "workspaces", json=body, headers=_idem(idempotency_key))
@@ -213,6 +270,60 @@ class Workspaces:
         new extraction. The answer is the workspace, with ``facts_enabled``."""
         return self._c.request("PATCH", f"workspaces/{seg(workspace_id)}", json={"facts_enabled": enabled})
 
+    def require_scopes(self, workspace_id: str) -> dict:
+        """Make every read of the workspace's content name a reader (see `Data.as_reader`). It cannot be undone. The
+        answer is the workspace with ``unscoped``, how many files and records have no scope yet: only a reader of
+        everything (``as_reader(all=True)``) sees those until they are written with one."""
+        return self._c.request("PATCH", f"workspaces/{seg(workspace_id)}", json={"scopes": "required"})
+
+    def set_links(self, workspace_id: str, *, types: list[str] | None = None, similar: bool | None = None) -> dict:
+        """Change the link settings. Only what is given changes. ``types`` are the link types allowed (an empty list
+        accepts any). ``similar`` joins items whose content is alike, free of charge. The answer is the workspace."""
+        body = {k: v for k, v in (("types", types), ("similar", similar)) if v is not None}
+        return self._c.request("PATCH", f"workspaces/{seg(workspace_id)}", json={"links": body})
+
+    def set_descriptions(self, workspace_id: str, *, images: bool | None = None, documents: bool | None = None) -> dict:
+        """Turn written descriptions and tags on or off for new images and documents. Only what is given changes.
+        Charged in credits as items are indexed. The answer is the workspace."""
+        body = {k: v for k, v in (("images", images), ("documents", documents)) if v is not None}
+        return self._c.request("PATCH", f"workspaces/{seg(workspace_id)}", json={"descriptions": body})
+
+    def describe(
+        self,
+        workspace_id: str,
+        *,
+        file_ids: list[str] | None = None,
+        collection: str | None = None,
+        all: bool | None = None,
+        accept_estimate: bool | None = None,
+        estimate_only: bool | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict:
+        """Write descriptions and tags for indexed files (``file_ids``, at most 500), one ``collection`` or
+        everything (``all=True``): ``{job, estimate}``, see `DataJobs.wait`. Charged in credits. ``estimate_only=True``
+        answers ``{estimate}`` and starts nothing. Under 80 percent of the estimate free, it is refused (402
+        ``estimate_over_balance``) unless ``accept_estimate=True``. The result is ``generated`` on each item. Where
+        scopes are required, ``collection`` and ``all`` need a scope that reads everything."""
+        body = _given(
+            file_ids=file_ids,
+            collection=collection,
+            all=all,
+            accept_estimate=accept_estimate,
+            estimate_only=estimate_only,
+        )
+        return self._c.request(
+            "POST", f"workspaces/{seg(workspace_id)}/describe", json=body, headers=_idem(idempotency_key)
+        )
+
+    def erase(self, workspace_id: str, *, confirm: str, boundary: str | None = None, label: str | None = None) -> dict:
+        """Delete everything of one ``boundary`` or one ``label`` for good. It cannot be undone. ``confirm`` is the
+        same value again. By label, what others can see too only loses the label. The answer is a job, see
+        `DataJobs.wait`. Backups made before keep the data until they expire."""
+        if (boundary is None) == (label is None):
+            raise ValueError("Give one of boundary or label.")
+        body = {"boundary": boundary} if label is None else {"label": label}
+        return self._c.request("POST", f"workspaces/{seg(workspace_id)}/erase", json={**body, "confirm": confirm})
+
     def index(self, workspace_id: str, file_ids: list[str]) -> dict:
         """Index these files now (at most 500), whatever the settings say: ``{results, queued}``, one result
         per file (``queued``, ``already_indexed``, ``not_ready``, ``not_supported`` or ``not_found``).
@@ -228,6 +339,13 @@ class Workspaces:
     def delete(self, workspace_id: str) -> None:
         """Soft delete: it leaves lists at once and frees its plan slot."""
         return self._c.request("DELETE", f"workspaces/{seg(workspace_id)}")
+
+    def restore(self, workspace_id: str) -> dict:
+        """Bring a deleted workspace back, inside ``limits.workspace_restore_days`` of `me` and while a workspace
+        slot is free. Free of charge. A workspace that is not deleted comes back unchanged. Past the window, or
+        once purged, it raises `FlowpyDiskError` with ``code`` ``restore_expired`` (410). A full account raises
+        `WorkspaceLimit`."""
+        return self._c.request("POST", f"workspaces/{seg(workspace_id)}/restore")
 
 
 class Collections:
@@ -280,7 +398,8 @@ class Collections:
         all: bool = False,
     ) -> dict:
         """Index records that already exist: up to 500 ``external_ids``, or ``all=True`` for every live record
-        (paged by background tasks). ``{results, queued, all}``. The collection's indexing must be on (409
+        (paged by background tasks). ``{results, queued, all}``, ``queued`` None with ``all`` when scopes are
+        required and the client does not read everything. The collection's indexing must be on (409
         ``collection_index_off``), and there must be credits (402)."""
         body: dict[str, Any] = {"all": True} if all else {"external_ids": list(external_ids or [])}
         return self._c.request("POST", f"workspaces/{seg(workspace_id)}/collections/{seg(name)}/index", json=body)
@@ -314,10 +433,14 @@ class Records:
         tags: list[str] | None = None,
         if_version: int | None = None,
         version: int | None = None,
+        scope: dict | None = None,
     ) -> dict:
-        """Create or replace. ``if_version`` is for store collections, ``version`` for sync."""
+        """Create or replace. ``if_version`` is for store collections, ``version`` for sync. ``scope`` says who may
+        read it, ``{"boundary": "account:42", "visible_to": ["user:7"]}``, in a workspace that requires scopes."""
         _versions(if_version, version)
         body: dict[str, Any] = {"data": data}
+        if scope is not None:
+            body["scope"] = scope
         if tags is not None:
             body["tags"] = tags
         if if_version is not None:
@@ -333,12 +456,15 @@ class Records:
         data: dict,
         *,
         tags: list[str] | None = None,
+        scope: dict | None = None,
         idempotency_key: str | None = None,
     ) -> dict:
-        """A record with a server-made id (store collections only).
+        """A record with a server-made id (store collections only). ``scope`` as in `put`.
 
         With ``idempotency_key`` the call is retried and still makes one record (M8972)."""
         body: dict[str, Any] = {"data": data}
+        if scope is not None:
+            body["scope"] = scope
         if tags is not None:
             body["tags"] = tags
         return self._c.request("POST", self._base(workspace_id, collection), json=body, headers=_idem(idempotency_key))
@@ -459,6 +585,32 @@ class Memories:
         """One fact by id, any version of it (a superseded one is still readable here, a deleted one is not)."""
         return self._c.request("GET", f"workspaces/{seg(workspace_id)}/memories/{seg(fact_id)}")
 
+    def create(
+        self,
+        workspace_id: str,
+        subject: str,
+        statement: str,
+        *,
+        valid_from: str | datetime | None = None,
+        valid_to: str | datetime | None = None,
+        source: str | None = None,
+        items: list[dict] | None = None,
+        scope: dict | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict:
+        """Write a fact of your own. The same words from the same ``source`` in the same ``scope`` answer the stored
+        fact, so sending it again never makes two. ``items`` names where it came from, at most 20 ends as in
+        `links.create` (files and records). With items and no ``scope`` the fact is read through them."""
+        dates = (
+            (k, v.isoformat() if isinstance(v, datetime) else v)
+            for k, v in (("valid_from", valid_from), ("valid_to", valid_to))
+        )
+        body: dict[str, Any] = {"subject": subject, "statement": statement}
+        body |= {k: v for k, v in (*dates, ("source", source), ("items", items), ("scope", scope)) if v is not None}
+        return self._c.request(
+            "POST", f"workspaces/{seg(workspace_id)}/memories", json=body, headers=_idem(idempotency_key)
+        )
+
     def update(
         self,
         workspace_id: str,
@@ -487,7 +639,7 @@ class Memories:
 
     def delete(self, workspace_id: str, fact_id: str) -> None:
         """Delete a fact, every version of it, whichever version ``fact_id`` names. It leaves every read at once.
-        A later read of its file or record does not bring it back. Deleting it again raises `NotFound`."""
+        A later read of its file or record does not bring it back. One you wrote is gone for good. Deleting it again raises `NotFound`."""
         return self._c.request("DELETE", f"workspaces/{seg(workspace_id)}/memories/{seg(fact_id)}")
 
     def search(
@@ -500,6 +652,10 @@ class Memories:
         kinds: list[str] | None = None,
         collections: list[str] | None = None,
         file_ids: list[str] | None = None,
+        tags: list[str] | None = None,
+        sources: list[str] | None = None,
+        linked_to: dict[str, Any] | None = None,
+        include_links: bool | None = None,
         include_superseded: bool | None = None,
         min_score: float | None = None,
         fold: bool | None = None,
@@ -514,7 +670,9 @@ class Memories:
         Near-identical facts fold by default: a hit of the same subject whose vector is at least 0.95 alike and
         whose statement has the same numbers, dates, names and negation folds into the better ranked one, which
         lists it in ``folded`` (``{id, statement}``), and the list is filled to ``limit`` (1 to 200, default 10) from the next distinct
-        facts. ``fold=False`` returns every hit with no ``folded`` field. A read key may call it."""
+        facts. ``fold=False`` returns every hit with no ``folded`` field. A read key may call it.
+        ``tags``, ``linked_to`` and ``include_links`` work as in ``Data.search``. ``sources`` keeps facts by who
+        added them (``system`` is the platform's own)."""
         body: dict[str, Any] = {"query": query}
         for key, value in (
             ("mode", mode),
@@ -522,12 +680,13 @@ class Memories:
             ("include_superseded", include_superseded),
             ("min_score", min_score),
             ("fold", fold),
+            ("include_links", include_links),
         ):
             if value is not None:
                 body[key] = value
-        flt = {
-            k: v for k, v in (("kinds", kinds), ("collections", collections), ("file_ids", file_ids)) if v is not None
-        }
+        flt = _given(
+            kinds=kinds, collections=collections, file_ids=file_ids, tags=tags, sources=sources, linked_to=linked_to
+        )
         if flt:
             body["filter"] = flt
         return self._c.request(
@@ -580,12 +739,54 @@ class Data(_HttpClient):
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         super().__init__(api_key, base_url=base_url, timeout=timeout, retries=retries, transport=transport)
+        self._reader: str | None = None
+        self._bind()
+
+    def _bind(self) -> None:
         self.workspaces = Workspaces(self)
         self.collections = Collections(self)
         self.records = Records(self)
         self.memories = Memories(self)
         self.files = DataFiles(self)
+        self.links = DataLinks(self)
+        self.jobs = DataJobs(self)
         self.backups = DataBackups(self)
+
+    def as_reader(
+        self,
+        *,
+        boundary: str | list[str] | None = None,
+        visible_to: str | list[str] | None = None,
+        all: bool = False,
+    ) -> Data:
+        """This client, reading as somebody: for workspaces that require scopes.
+
+            mine = data.as_reader(boundary="account:42", visible_to=["user:7", "role:editor"])
+            mine.search(ws["id"], "refund policy")      # only what user 7 of account 42 may see
+
+        ``all=True`` reads everything and needs a key made with ``read_all``. The copy shares this client's
+        connection, so make one per request and close only the first. A read with no reader is refused there
+        (code ``scope_required``), and a reader in a workspace with scopes off is refused too (``scopes_off``)."""
+        if all and (boundary is not None or visible_to is not None):
+            raise ValueError("Pass all=True, or boundary and visible_to, not both.")
+        named = {
+            name: [value] if isinstance(value, str) else list(value)
+            for name, value in (("boundary", boundary), ("visible_to", visible_to))
+            if value is not None
+        }
+        if not all and not named:
+            raise ValueError("Pass boundary, visible_to or all=True.")
+        reader = copy.copy(self)
+        # ASCII, because a header holds nothing else.
+        reader._reader = json.dumps({"all": True} if all else named)
+        reader._bind()
+        return reader
+
+    def request(self, method: str, path: str, **kw: Any) -> Any:
+        # The scope belongs to what is inside a workspace: `workspaces/{id}/...`.
+        if self._reader is not None and path.count("/") >= 2:
+            kw["headers"] = {**(kw.get("headers") or {}), "X-Data-Scope": self._reader}
+        return super().request(method, path, **kw)
 
     def __repr__(self) -> str:
         return f"<Data base_url={self.base_url!r}>"
@@ -599,10 +800,22 @@ class Data(_HttpClient):
         params = {} if limit is None else {"limit": limit}
         return self.request("GET", "credits", params=params)
 
-    def usage(self, *, date_from: str | None = None, date_to: str | None = None) -> dict:
-        """Storage, tokens, compute and credits spent over a period (`date_from` inclusive, `date_to` exclusive, UTC dates, at most 366 days, default this month so far)."""
-        params = {k: v for k, v in (("from", date_from), ("to", date_to)) if v is not None}
-        return self.request("GET", "usage", params=params)
+    def usage(
+        self,
+        *,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        by_day: bool = False,
+        by_boundary: bool = False,
+        workspace_id: str | None = None,
+    ) -> dict:
+        """Storage, tokens, compute and credits spent over a period (``date_from`` inclusive, ``date_to`` exclusive,
+        UTC dates, at most 366 days, default this month so far). ``by_day=True`` adds ``by_day``, the tokens, compute
+        and credits of each UTC day, and ``by_boundary=True`` adds ``by_boundary``. ``workspace_id`` counts one
+        workspace only."""
+        params = {"from": date_from, "to": date_to, "by": "day" if by_day else None, "workspace_id": workspace_id}
+        params["group_by"] = "boundary" if by_boundary else None
+        return self.request("GET", "usage", params=_given(**params))
 
     def search(
         self,
@@ -614,6 +827,9 @@ class Data(_HttpClient):
         kinds: list[str] | None = None,
         collections: list[str] | None = None,
         file_ids: list[str] | None = None,
+        tags: list[str] | None = None,
+        linked_to: dict[str, Any] | None = None,
+        include_links: bool | None = None,
         full_text: bool | None = None,
         min_score: float | None = None,
         include_facts: bool | None = None,
@@ -634,7 +850,11 @@ class Data(_HttpClient):
         have no similarity and are never dropped by it. A read key may call it.
         ``include_facts=True`` also returns the workspace's facts for the same question as ``facts`` (hits as
         ``memories.search`` returns them, ``facts_limit`` 1 to 200, default 10, ``fold`` as there), on one
-        embedded query and one charge. It needs the ``facts`` capability."""
+        embedded query and one charge. It needs the ``facts`` capability.
+        ``tags`` keeps files and records with any of them. ``linked_to`` keeps only what links lead to:
+        ``{"item": {"file_id": ...}, "types", "sources", "direction", "steps"}``, all but ``item`` optional, and the
+        answer has ``links_truncated``. ``include_links=True`` gives each hit up to 10 of its ``links``. The last two
+        need the ``graph`` capability."""
         body: dict[str, Any] = {"query": query}
         for key, value in (
             ("mode", mode),
@@ -644,12 +864,11 @@ class Data(_HttpClient):
             ("include_facts", include_facts),
             ("facts_limit", facts_limit),
             ("fold", fold),
+            ("include_links", include_links),
         ):
             if value is not None:
                 body[key] = value
-        flt = {
-            k: v for k, v in (("kinds", kinds), ("collections", collections), ("file_ids", file_ids)) if v is not None
-        }
+        flt = _given(kinds=kinds, collections=collections, file_ids=file_ids, tags=tags, linked_to=linked_to)
         if flt:
             body["filter"] = flt
         return self.request("POST", f"workspaces/{seg(workspace_id)}/search", json=body, headers=_idem(idempotency_key))
