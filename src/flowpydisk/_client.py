@@ -8,14 +8,25 @@ which is why this file can be finished before the generator is chosen.
 
 from __future__ import annotations
 
+import math
 import time
+import uuid
 from collections.abc import Iterator
 from typing import Any, Self
 from urllib.parse import urljoin
 
 import httpx
 
-from ._errors import BY_STATUS, FactNotCurrentError, FlowpyDiskError, Throttled, VersionConflict
+from ._errors import (
+    BY_STATUS,
+    ConnectionFailed,
+    EstimateOverBalance,
+    FactNotCurrentError,
+    FlowpyDiskError,
+    Throttled,
+    VersionConflict,
+    connection_errors,
+)
 from ._generated.operations import ALIASES, NAMESPACES
 from ._version import __version__
 from .files import Files
@@ -31,6 +42,13 @@ DEFAULT_BASE_URL = "https://app.flowpydisk.com"
 #: ``idempotency_key=``) is retried whatever its verb, because the server then
 #: makes the change once and replays its first reply to the retry.
 RETRYABLE_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE"})
+
+#: Verbs sent again when no answer came at all, and any keyed write: a read changes nothing, and a keyed write is
+#: made once. An unkeyed write may have been made, so its `ConnectionFailed` goes to the caller.
+RESENT_METHODS = frozenset({"GET", "HEAD"})
+
+#: The longest a retry waits, whatever ``Retry-After`` says. The error keeps the server's own number.
+MAX_WAIT = 60.0
 
 #: 5xx and 429 only. A 4xx will be refused identically however many times it is
 #: sent, and retrying it just makes the caller wait to see their own mistake.
@@ -98,14 +116,25 @@ class _HttpClient:
         headers = {k: v for k, v in (kw.pop("headers", None) or {}).items() if v is not None}
         if headers:
             kw["headers"] = headers
+        if headers.get("If-Match") and method in RETRYABLE_METHODS and not headers.get("Idempotency-Key"):
+            # Its retry would meet the version its own first attempt saved.
+            headers |= one_write()
         keyed = bool(headers.get("Idempotency-Key"))
         attempts = self.retries + 1 if keyed or method in RETRYABLE_METHODS else 1
 
         last: httpx.Response | None = None
         for attempt in range(attempts):
-            response = self._http.request(method, url, **kw)
+            final = attempt == attempts - 1
+            try:
+                with connection_errors():
+                    response = self._http.request(method, url, **kw)
+            except ConnectionFailed as exc:
+                if final or not (keyed or method in RESENT_METHODS) or not isinstance(exc.__cause__, _DROPPED):
+                    raise
+                time.sleep(_backoff(None, attempt))
+                continue
             last = response
-            if not self._retryable(response) or attempt == attempts - 1:
+            if final or not self._retryable(response):
                 break
             time.sleep(_backoff(response, attempt))
 
@@ -137,7 +166,8 @@ class _HttpClient:
         `files._blob_put` is where that fork lives. Raw response, not decoded:
         the caller wants the ETag header, and a blob PUT has no JSON body.
         """
-        return self._http.put(urljoin(self.base_url, path.lstrip("/")), **kw)
+        with connection_errors():
+            return self._http.put(urljoin(self.base_url, path.lstrip("/")), **kw)
 
     # -- pagination --------------------------------------------------------
 
@@ -166,6 +196,12 @@ class _HttpClient:
             offset += limit
 
     def _retryable(self, response: httpx.Response) -> bool:
+        if response.headers.get("Idempotent-Replay") == "true":
+            # The stored first answer: asking again gives the same one.
+            return False
+        if response.status_code == 409:
+            # The first attempt with this key is still running, and its answer is on the way.
+            return _code(response) == "idempotency_in_progress"
         return response.status_code in RETRYABLE_STATUS
 
     def _error_class(self, status: int, code: str | None) -> type[FlowpyDiskError]:
@@ -202,7 +238,28 @@ class _HttpClient:
             kw["current"] = body.get("current") if isinstance(body, dict) else None
         if cls is FactNotCurrentError:
             kw["current_id"] = body.get("current_id") if isinstance(body, dict) else None
+        if cls is EstimateOverBalance:
+            kw["estimate"] = body.get("estimate") if isinstance(body, dict) else None
         raise cls(message, **kw)
+
+
+#: A connection that failed or was dropped. Not a request `httpx` itself refuses to send.
+_DROPPED = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.ProxyError)
+
+
+def one_write() -> dict[str, str]:
+    """A fresh ``Idempotency-Key`` for one call of a write that names the version it expects. Its retries carry the
+    same key, so a write that was saved but answered by an error gets its own first reply, not a conflict with
+    itself."""
+    return {"Idempotency-Key": str(uuid.uuid4())}
+
+
+def _code(response: httpx.Response) -> str | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body.get("code") if isinstance(body, dict) else None
 
 
 class FlowpyDisk(_HttpClient):
@@ -212,7 +269,7 @@ class FlowpyDisk(_HttpClient):
 
     A key acts in its own space and nowhere else: a key made in your personal
     space acts there, a key made in a workspace acts in that workspace. To act
-    in a workspace, mint a key in that workspace (Settings > Developer).
+    in a workspace, mint a key in that workspace (Settings > API keys & webhooks).
 
     There is no ``workspace`` argument (removed 2026-11-10, M3762). It sent a
     ``Workspace-Id`` header, and the server ignores that header for every API
@@ -225,7 +282,7 @@ class FlowpyDisk(_HttpClient):
     """
 
     _PATH_PREFIX = "api/v1/"
-    _MISSING_KEY = "api_key is required. Mint one in Settings > Developer."
+    _MISSING_KEY = "api_key is required. Mint one in Settings > API keys & webhooks."
 
     def __init__(
         self,
@@ -335,7 +392,8 @@ def _retry_after(response: httpx.Response) -> float | None:
     if not raw:
         return None
     try:
-        return float(raw)
+        told = float(raw)
+        return told if math.isfinite(told) and told >= 0 else None
     except ValueError:
         # The header also allows an HTTP-date. Rare here, and a wrong number is
         # worse than none: a caller who sleeps on a misparsed date sleeps for
@@ -343,14 +401,12 @@ def _retry_after(response: httpx.Response) -> float | None:
         return None
 
 
-def _backoff(response: httpx.Response, attempt: int) -> float:
-    """The server's number if it gave one, otherwise 0.5s, 1s, 2s.
+def _backoff(response: httpx.Response | None, attempt: int) -> float:
+    """The server's number if it gave one, otherwise 0.5s, 1s, 2s, and never more than `MAX_WAIT`.
 
     `Retry-After` wins over the schedule, always. The server knows when its
     window reopens and the client is guessing; ignoring it is how a client
     retries into the same 429 three times and calls the API flaky.
     """
-    told = _retry_after(response)
-    if told is not None:
-        return told
-    return 0.5 * (2**attempt)
+    told = _retry_after(response) if response is not None else None
+    return min(told if told is not None else 0.5 * (2**attempt), MAX_WAIT)

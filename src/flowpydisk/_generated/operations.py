@@ -1566,13 +1566,18 @@ class CanvasOps(_Namespace):
             params=params,
         )
 
-    def delete_cards_canvas(self, canvas_id: str, *, idempotency_key: str | None = None, **params: Any) -> Any:
+    def delete_cards_canvas(
+        self, canvas_id: str, *, approval_id: str | None = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
         """Empty a board
 
         ``DELETE /canvas/{canvas_id}/cards``
         """
         return self._c.request(
-            "DELETE", f"canvas/{canvas_id}/cards", headers={"Idempotency-Key": idempotency_key}, params=params
+            "DELETE",
+            f"canvas/{canvas_id}/cards",
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
     def get_cards_canvas(self, canvas_id: str, **params: Any) -> Any:
@@ -1657,7 +1662,13 @@ class CanvasOps(_Namespace):
         )
 
     def delete_items(
-        self, canvas_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        canvas_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Delete several cards and lines in one call
 
@@ -1667,7 +1678,7 @@ class CanvasOps(_Namespace):
             "POST",
             f"canvas/{canvas_id}/items/delete",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -8870,7 +8881,7 @@ class WorkspacesOps(_Namespace):
     def update_workspaces(
         self, workspace_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
     ) -> Any:
-        """Rename a workspace, set its time zone, or change its storage limit (owner only)
+        """Rename a workspace or set its time zone (owner only)
 
         ``PATCH /workspaces/{workspace_id}``
         """

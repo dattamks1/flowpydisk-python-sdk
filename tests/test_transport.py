@@ -237,11 +237,11 @@ def test_an_api_key_is_required():
 
 
 def test_a_missing_key_names_where_the_app_keeps_keys():
-    # The web app mints keys in Settings > Developer; there is no "API Keys"
-    # page to look for.
+    # The web app mints keys in Settings > API keys & webhooks; its address is
+    # still /settings/developer (M9212).
     with pytest.raises(ValueError) as caught:
         FlowpyDisk(api_key="")
-    assert "Settings > Developer" in str(caught.value)
+    assert "Settings > API keys & webhooks" in str(caught.value)
     assert "API Keys" not in str(caught.value)
 
 

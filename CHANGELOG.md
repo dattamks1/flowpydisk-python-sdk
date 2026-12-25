@@ -15,6 +15,11 @@ release may break the API.
 ### Changed
 
 - **Breaking:** `auth.create_verify` now checks an emailed sign-in code (`POST /auth/email-code/verify`). It used to check a WhatsApp code.
+- **Breaking:** a call that gets no answer (no connection, a dropped one, a timeout) raises `ConnectionFailed`, a `FlowpyDiskError`. It used to raise the `httpx` error, which is now its `__cause__`.
+- Reads, and writes sent with an `idempotency_key`, are sent again after a dropped connection. Any other write is not, because it may have been made.
+- A write that names the version it expects carries its own `Idempotency-Key`, so its retry is no longer reported as a `VersionConflict` with itself.
+- A retry waits at most 60 seconds, whatever `Retry-After` says.
+- `Data.as_reader` needs `visible_to` with at least one label, or `all=True`.
 
 ### Added
 
@@ -26,6 +31,8 @@ release may break the API.
 - `Data`: `memories.create`, which writes your own facts.
 - `Data`: `workspaces.describe` and `workspaces.set_descriptions` for written descriptions and tags, `workspaces.erase` to delete everything of one boundary or label, and `jobs` (list, get, wait).
 - `Data`: `workspaces.restore`, and `workspaces.list(deleted=True)`.
+- `EstimateOverBalance`, with the `estimate`, when the free credits do not cover the work.
+- `approval_id` on the two canvas card operations that can need a person's approval.
 - `Data.search`: filters by tag and along links, and each hit's links. `usage`: split by boundary, and for one workspace.
 - `Data.search`: `full_text`, `min_score`, `include_facts`, `facts_limit` and `fold`. `memories.search`: `min_score` and `fold`.
 

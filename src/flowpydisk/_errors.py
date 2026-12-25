@@ -21,7 +21,11 @@ did not anticipate still has it.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
+
+import httpx
 
 
 class FlowpyDiskError(Exception):
@@ -57,6 +61,21 @@ class FlowpyDiskError(Exception):
         bits = [f"status={self.status}" if self.status else "", f"code={self.code}" if self.code else ""]
         suffix = ", ".join(b for b in bits if b)
         return f"{base} ({suffix})" if suffix else base
+
+
+class ConnectionFailed(FlowpyDiskError):
+    """No answer came: no connection, a dropped one or a timeout. ``status`` and ``code`` are None, and the
+    ``httpx`` error is ``__cause__``. A write may or may not have been made, so check before sending it again,
+    or send it with an ``idempotency_key``, which makes a repeat safe."""
+
+
+@contextmanager
+def connection_errors() -> Iterator[None]:
+    """Raise ``httpx``'s own errors as `ConnectionFailed`. The URL is left out: a presigned one is a credential."""
+    try:
+        yield
+    except httpx.RequestError as exc:
+        raise ConnectionFailed(f"The server did not answer ({type(exc).__name__}).") from exc
 
 
 class AuthError(FlowpyDiskError):
@@ -134,6 +153,15 @@ class OutOfCredits(LimitExceeded):
     deletes keep working. Buy credits in the developer console."""
 
 
+class EstimateOverBalance(LimitExceeded):
+    """402 `estimate_over_balance`: the free credits are under 80 percent of the estimate. ``estimate`` is what the
+    work would cost, or None when the reply carried none. ``accept_estimate=True`` goes ahead."""
+
+    def __init__(self, message: str, *, estimate: dict | None = None, **kw: Any) -> None:
+        super().__init__(message, **kw)
+        self.estimate = estimate
+
+
 class WorkspaceLimit(LimitExceeded):
     """409 `workspace_limit`: the account's workspace limit is reached."""
 
@@ -173,6 +201,7 @@ BY_DATA_CODE: dict[str, type[FlowpyDiskError]] = {
     "forbidden": Forbidden,
     "capability_off": CapabilityOff,
     "out_of_credits": OutOfCredits,
+    "estimate_over_balance": EstimateOverBalance,
     "workspace_limit": WorkspaceLimit,
     "record_too_large": RecordTooLarge,
     "collection_mode_conflict": CollectionModeConflict,
@@ -186,6 +215,8 @@ __all__ = [
     "AuthError",
     "CapabilityOff",
     "CollectionModeConflict",
+    "ConnectionFailed",
+    "EstimateOverBalance",
     "ExternalRefTaken",
     "FactNotCurrentError",
     "FlowpyDiskError",

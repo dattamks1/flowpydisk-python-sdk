@@ -49,7 +49,9 @@ class DataLinks:
     ) -> dict:
         """Write one link from ``start`` to ``end``. The same ends, ``type`` and ``source`` are the same link, and
         writing it again replaces its properties and dates. A lower ``version`` than the stored one changes nothing
-        (``applied`` False). A record that does not exist yet may be named: the link waits for it."""
+        (``applied`` False). A record that does not exist yet may be named: the link waits for it.
+        ``scope`` narrows who may read the link: ``boundary``, ``visible_to``, either or neither. Without one it is
+        read by whoever reads both ends."""
         body: dict[str, Any] = {"from": start, "to": end, "type": type}
         for key, value in (
             ("source", source),

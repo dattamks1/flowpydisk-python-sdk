@@ -34,7 +34,7 @@ from typing import Any, BinaryIO
 
 import httpx
 
-from ._errors import FlowpyDiskError, LimitExceeded
+from ._errors import ConnectionFailed, FlowpyDiskError, LimitExceeded, connection_errors
 
 #: How many times one part is re-sent before the upload gives up. Parts are the
 #: one place a retry is unambiguously safe: a part is addressed by number and
@@ -190,7 +190,8 @@ class Files:
         if url.startswith("/"):
             return self._c.blob_put(url, content=content, timeout=timeout, **kw)
         # Absolute: R2's own signed link. No client, so no headers of ours.
-        return httpx.put(url, content=content, timeout=timeout, **kw)
+        with connection_errors():
+            return httpx.put(url, content=content, timeout=timeout, **kw)
 
     def _single_put(self, upload: dict[str, Any], fh: BinaryIO, size: int) -> None:
         """One PUT of the whole body to the presigned target."""
@@ -242,7 +243,7 @@ class Files:
         for _attempt in range(PART_ATTEMPTS):
             try:
                 response = self._blob_put(url, chunk, PART_TIMEOUT)
-            except httpx.HTTPError as err:  # a dropped connection mid-part
+            except ConnectionFailed as err:  # a dropped connection mid-part
                 last = err
                 continue
             if response.status_code < 400:
