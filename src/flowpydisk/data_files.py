@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from ._errors import FlowpyDiskError
+from ._errors import FlowpyDiskError, connection_errors
 from ._paths import seg
 
 if TYPE_CHECKING:
@@ -71,8 +71,8 @@ class DataFiles:
     ) -> dict:
         """Start an upload: ``{file, upload_url}``. PUT exactly ``size_bytes`` of ``content_type`` to the URL.
 
-        ``scope`` says who may read the file, ``{"boundary": "account:42", "visible_to": ["user:7"]}``, in a
-        workspace that requires scopes. With ``idempotency_key`` the call is retried and still starts one upload (M8972)."""
+        ``scope`` says who may read the file, ``{"boundary": "account:42", "visible_to": ["user:7"]}``, and must
+        be sent in a workspace that requires scopes, with at least one label in ``visible_to``. With ``idempotency_key`` the call is retried and still starts one upload (M8972)."""
         body: dict[str, Any] = {"name": name, "size_bytes": size_bytes}
         for key, value in (
             ("content_type", content_type),
@@ -126,12 +126,13 @@ class DataFiles:
             metadata=metadata,
             scope=scope,
         )
-        response = httpx.put(
-            ticket["upload_url"],
-            content=content,
-            headers={"Content-Type": content_type, "Content-Length": str(size)},
-            timeout=PUT_TIMEOUT,
-        )
+        with connection_errors():
+            response = httpx.put(
+                ticket["upload_url"],
+                content=content,
+                headers={"Content-Type": content_type, "Content-Length": str(size)},
+                timeout=PUT_TIMEOUT,
+            )
         if response.status_code >= 400:
             raise FlowpyDiskError(
                 f"The storage service refused the upload ({response.status_code}).",
@@ -225,7 +226,9 @@ class DataFiles:
 
     def index(self, workspace_id: str, file_id: str) -> dict:
         """Index one file now, whatever the settings say, and turn its own setting on so a replacement is
-        indexed too. Answers ``{result, file}``: ``queued``, or ``already_indexed``. Refused (402) with no credits."""
+        indexed too. Answers ``{result, file}``: ``queued``, or ``already_indexed``. Refused (402) with no credits.
+
+        ``index_partial`` on a file is None when all of it was read, else ``{reason, unit, done, total}``."""
         return self._c.request("POST", f"{self._one(workspace_id, file_id)}/index")
 
     def forget_index(self, workspace_id: str, file_id: str) -> dict:

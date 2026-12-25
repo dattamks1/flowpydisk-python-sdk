@@ -898,10 +898,10 @@ def test_a_reader_names_itself_inside_a_workspace_only(data, srv):
 
 
 def test_a_reader_keeps_the_idempotency_key_and_sends_ascii(data, srv):
-    data.as_reader(boundary="équipe").records.create(WS, "orders", {}, idempotency_key="k")
+    data.as_reader(visible_to="équipe").records.create(WS, "orders", {}, idempotency_key="k")
     assert srv.last.headers["idempotency-key"] == "k"
     assert srv.last.headers["x-data-scope"].isascii()
-    assert json.loads(srv.last.headers["x-data-scope"]) == {"boundary": ["équipe"]}
+    assert json.loads(srv.last.headers["x-data-scope"]) == {"visible_to": ["équipe"]}
 
 
 def test_a_reader_of_everything_and_the_refused_mixes(data, srv):
@@ -913,9 +913,17 @@ def test_a_reader_of_everything_and_the_refused_mixes(data, srv):
         data.as_reader(all=True, boundary="account:42")
 
 
-def test_an_empty_reader_list_is_sent_not_dropped(data, srv):
-    data.as_reader(boundary="account:42", visible_to=[]).files.list(WS)
-    assert json.loads(srv.last.headers["x-data-scope"]) == {"boundary": ["account:42"], "visible_to": []}
+def test_a_reader_without_a_label_is_refused_not_dropped(data, srv):
+    """The API refuses an empty list (M9203), so it is said here, and never quietly widened."""
+    for named in (
+        {"boundary": "account:42"},
+        {"boundary": "account:42", "visible_to": []},
+        {"boundary": [], "visible_to": "user:7"},
+    ):
+        with pytest.raises(ValueError):
+            data.as_reader(**named)
+    data.as_reader(visible_to="user:7").files.list(WS)
+    assert json.loads(srv.last.headers["x-data-scope"]) == {"visible_to": ["user:7"]}
 
 
 def test_items_carry_their_scope(data, srv):

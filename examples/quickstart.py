@@ -2,7 +2,7 @@
 """A first script against FlowpyDisk, start to finish.
 
     pip install flowpydisk
-    export FLOWPYDISK_API_KEY=fd_…                 # Settings > Developer
+    export FLOWPYDISK_API_KEY=fd_…                 # Settings > API keys & webhooks
     export FLOWPYDISK_BASE_URL=https://app.flowpydisk.com   # or your own
     python examples/quickstart.py
 
@@ -34,7 +34,7 @@ API_KEY = os.environ.get("FLOWPYDISK_API_KEY")
 
 def main() -> int:
     if not API_KEY:
-        print("Set FLOWPYDISK_API_KEY. Mint one in Settings > Developer.", file=sys.stderr)  # noqa: T201
+        print("Set FLOWPYDISK_API_KEY. Mint one in Settings > API keys & webhooks.", file=sys.stderr)  # noqa: T201
         return 2
 
     # 1. A client. It acts in the space the key was made in: a workspace key

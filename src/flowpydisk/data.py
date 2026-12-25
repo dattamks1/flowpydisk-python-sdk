@@ -30,7 +30,7 @@ from typing import Any
 
 import httpx
 
-from ._client import DEFAULT_RETRIES, DEFAULT_TIMEOUT, _HttpClient
+from ._client import DEFAULT_RETRIES, DEFAULT_TIMEOUT, _HttpClient, one_write
 from ._errors import BY_DATA_CODE, BY_STATUS, FlowpyDiskError
 from ._paths import seg
 from .data_backups import DataBackups
@@ -111,6 +111,13 @@ CONSOLE_ONLY = frozenset(
         "data_list_billing_invoices",
         "data_get_billing_invoice_pdf",
         "data_list_accounts",
+        "data_list_accounts_inactive",
+        "data_restore_account",
+        "data_close_account",
+        "data_list_connected_apps",
+        "data_delete_connected_app",
+        "data_send_sign_in_second_step",
+        "data_verify_sign_in_second_step",
         "data_list_keys",
         "data_create_keys",
         "data_delete_keys",
@@ -167,6 +174,11 @@ def _idem(key: str | None) -> dict:
     return {"Idempotency-Key": key} if key else {}
 
 
+def _guard(sent: dict[str, Any]) -> dict:
+    """The header for a write that names a version: its retry must not conflict with its own first attempt."""
+    return one_write() if {"if_version", "version"} & sent.keys() else {}
+
+
 class Workspaces:
     def __init__(self, client: Data):
         self._c = client
@@ -199,6 +211,7 @@ class Workspaces:
     ) -> dict:
         """A new workspace. With ``idempotency_key`` the call is retried and still makes one (M8972).
 
+        The ``external_ref`` of a deleted workspace may be used again. That one then has none, also when restored.
         ``scopes="required"`` makes every read of its content name a reader from the start (see `Data.as_reader`)."""
         body: dict[str, Any] = {"label": label}
         if scopes is not None:
@@ -272,7 +285,7 @@ class Workspaces:
 
     def require_scopes(self, workspace_id: str) -> dict:
         """Make every read of the workspace's content name a reader (see `Data.as_reader`). It cannot be undone. The
-        answer is the workspace with ``unscoped``, how many files and records have no scope yet: only a reader of
+        answer is the workspace with ``unscoped``, how many files, records and facts have no scope yet: only a reader of
         everything (``as_reader(all=True)``) sees those until they are written with one."""
         return self._c.request("PATCH", f"workspaces/{seg(workspace_id)}", json={"scopes": "required"})
 
@@ -302,7 +315,7 @@ class Workspaces:
         """Write descriptions and tags for indexed files (``file_ids``, at most 500), one ``collection`` or
         everything (``all=True``): ``{job, estimate}``, see `DataJobs.wait`. Charged in credits. ``estimate_only=True``
         answers ``{estimate}`` and starts nothing. Under 80 percent of the estimate free, it is refused (402
-        ``estimate_over_balance``) unless ``accept_estimate=True``. The result is ``generated`` on each item. Where
+        ``estimate_over_balance``, an `EstimateOverBalance` with the ``estimate``) unless ``accept_estimate=True``. The result is ``generated`` on each item. Where
         scopes are required, ``collection`` and ``all`` need a scope that reads everything."""
         body = _given(
             file_ids=file_ids,
@@ -331,7 +344,7 @@ class Workspaces:
         return self._c.request("POST", f"workspaces/{seg(workspace_id)}/index", json={"file_ids": list(file_ids)})
 
     def index_status(self, workspace_id: str) -> dict:
-        """Where the workspace's index stands: ``{indexing, files, records}``, the files and records counted by
+        """Where the workspace's index stands: ``{indexing, files, records, facts}``, the files and records counted by
         index state (``not_indexed``, ``pending``, ``running``, ``indexed``, ``needs_credits``, ``failed``,
         ``skipped``). ``needs_credits`` means the text is searchable by keyword and the vectors wait for credits."""
         return self._c.request("GET", f"workspaces/{seg(workspace_id)}/index")
@@ -435,8 +448,10 @@ class Records:
         version: int | None = None,
         scope: dict | None = None,
     ) -> dict:
-        """Create or replace. ``if_version`` is for store collections, ``version`` for sync. ``scope`` says who may
-        read it, ``{"boundary": "account:42", "visible_to": ["user:7"]}``, in a workspace that requires scopes."""
+        """Create or replace. ``if_version`` is for store collections, ``version`` for sync. A guarded write that was
+        saved but whose answer was lost is not reported as a `VersionConflict` by its retry (M9246). ``scope`` says who
+        may read it, ``{"boundary": "account:42", "visible_to": ["user:7"]}``: a new record in a workspace that
+        requires scopes needs one, with at least one label in ``visible_to``. ``boundary`` may be left out."""
         _versions(if_version, version)
         body: dict[str, Any] = {"data": data}
         if scope is not None:
@@ -447,7 +462,9 @@ class Records:
             body["if_version"] = if_version
         if version is not None:
             body["version"] = version
-        return self._c.request("PUT", f"{self._base(workspace_id, collection)}/{seg(external_id)}", json=body)
+        return self._c.request(
+            "PUT", f"{self._base(workspace_id, collection)}/{seg(external_id)}", json=body, headers=_guard(body)
+        )
 
     def create(
         self,
@@ -483,7 +500,12 @@ class Records:
     ) -> dict:
         _versions(if_version, version)
         params = {k: v for k, v in (("if_version", if_version), ("version", version)) if v is not None}
-        return self._c.request("DELETE", f"{self._base(workspace_id, collection)}/{seg(external_id)}", params=params)
+        return self._c.request(
+            "DELETE",
+            f"{self._base(workspace_id, collection)}/{seg(external_id)}",
+            params=params,
+            headers=_guard(params),
+        )
 
     def list(
         self,
@@ -764,7 +786,8 @@ class Data(_HttpClient):
             mine = data.as_reader(boundary="account:42", visible_to=["user:7", "role:editor"])
             mine.search(ws["id"], "refund policy")      # only what user 7 of account 42 may see
 
-        ``all=True`` reads everything and needs a key made with ``read_all``. The copy shares this client's
+        ``visible_to`` needs at least one label. Without a ``boundary`` only the items that have none are read.
+        ``all=True`` reads everything and needs a key made by an owner or an admin. The copy shares this client's
         connection, so make one per request and close only the first. A read with no reader is refused there
         (code ``scope_required``), and a reader in a workspace with scopes off is refused too (``scopes_off``)."""
         if all and (boundary is not None or visible_to is not None):
@@ -774,8 +797,10 @@ class Data(_HttpClient):
             for name, value in (("boundary", boundary), ("visible_to", visible_to))
             if value is not None
         }
-        if not all and not named:
-            raise ValueError("Pass boundary, visible_to or all=True.")
+        if not all and not named.get("visible_to"):
+            raise ValueError("Pass visible_to with at least one label, or all=True.")
+        if not all and named.get("boundary") == []:
+            raise ValueError("Pass a boundary, or leave it out to read only what has none.")
         reader = copy.copy(self)
         # ASCII, because a header holds nothing else.
         reader._reader = json.dumps({"all": True} if all else named)
