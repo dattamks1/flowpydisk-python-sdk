@@ -19,6 +19,7 @@ import httpx
 
 from ._errors import (
     BY_STATUS,
+    REPLY_FIELDS,
     ConnectionFailed,
     EstimateOverBalance,
     FactNotCurrentError,
@@ -238,6 +239,8 @@ class _HttpClient:
             kw["current"] = body.get("current") if isinstance(body, dict) else None
         if cls is FactNotCurrentError:
             kw["current_id"] = body.get("current_id") if isinstance(body, dict) else None
+        for name in REPLY_FIELDS.get(cls, ()):
+            kw[name] = body.get(name) if isinstance(body, dict) else None
         if cls is EstimateOverBalance:
             kw["estimate"] = body.get("estimate") if isinstance(body, dict) else None
         raise cls(message, **kw)

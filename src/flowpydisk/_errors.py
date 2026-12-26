@@ -153,6 +153,47 @@ class OutOfCredits(LimitExceeded):
     deletes keep working. Buy credits in the developer console."""
 
 
+class KeyLimitReached(LimitExceeded):
+    """402 `key_limit_reached`: this API key has spent its own credit limit, so AI work asked for with it is refused
+    until ``resets_at``. The account may have credits, and everything else keeps working. ``limit`` and ``spent`` are
+    decimal credits, ``period`` is ``day`` or ``month`` (UTC). Each is None when the reply carried none."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        limit: str | None = None,
+        spent: str | None = None,
+        period: str | None = None,
+        resets_at: str | None = None,
+        **kw: Any,
+    ) -> None:
+        super().__init__(message, **kw)
+        self.limit = limit
+        self.spent = spent
+        self.period = period
+        self.resets_at = resets_at
+
+
+class StorageNeedsCredits(LimitExceeded):
+    """402 `storage_needs_credits`: the account has no credits and this upload goes past its free storage. Nothing was
+    deleted. ``used_bytes``, ``free_bytes`` and ``requested_bytes`` are None when the reply carried none."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        used_bytes: int | None = None,
+        free_bytes: int | None = None,
+        requested_bytes: int | None = None,
+        **kw: Any,
+    ) -> None:
+        super().__init__(message, **kw)
+        self.used_bytes = used_bytes
+        self.free_bytes = free_bytes
+        self.requested_bytes = requested_bytes
+
+
 class EstimateOverBalance(LimitExceeded):
     """402 `estimate_over_balance`: the free credits are under 80 percent of the estimate. ``estimate`` is what the
     work would cost, or None when the reply carried none. ``accept_estimate=True`` goes ahead."""
@@ -163,7 +204,28 @@ class EstimateOverBalance(LimitExceeded):
 
 
 class WorkspaceLimit(LimitExceeded):
-    """409 `workspace_limit`: the account's workspace limit is reached."""
+    """409 `workspace_limit`: the account's workspace limit is reached, or it has its one test workspace already."""
+
+
+class TestWorkspaceFull(LimitExceeded):
+    """409 `test_workspace_full`: the file does not fit in what a test workspace may store. ``used_bytes``,
+    ``limit_bytes`` and ``requested_bytes`` are None when the reply carried none."""
+
+    __test__ = False  # not a test class, for a pytest that imports it
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        used_bytes: int | None = None,
+        limit_bytes: int | None = None,
+        requested_bytes: int | None = None,
+        **kw: Any,
+    ) -> None:
+        super().__init__(message, **kw)
+        self.used_bytes = used_bytes
+        self.limit_bytes = limit_bytes
+        self.requested_bytes = requested_bytes
 
 
 class RecordTooLarge(LimitExceeded):
@@ -201,8 +263,11 @@ BY_DATA_CODE: dict[str, type[FlowpyDiskError]] = {
     "forbidden": Forbidden,
     "capability_off": CapabilityOff,
     "out_of_credits": OutOfCredits,
+    "key_limit_reached": KeyLimitReached,
+    "storage_needs_credits": StorageNeedsCredits,
     "estimate_over_balance": EstimateOverBalance,
     "workspace_limit": WorkspaceLimit,
+    "test_workspace_full": TestWorkspaceFull,
     "record_too_large": RecordTooLarge,
     "collection_mode_conflict": CollectionModeConflict,
     "external_ref_taken": ExternalRefTaken,
@@ -210,8 +275,16 @@ BY_DATA_CODE: dict[str, type[FlowpyDiskError]] = {
     "fact_not_current": FactNotCurrentError,
 }
 
+#: The fields of the reply that these errors carry as attributes of the same name.
+REPLY_FIELDS: dict[type[FlowpyDiskError], tuple[str, ...]] = {
+    KeyLimitReached: ("limit", "spent", "period", "resets_at"),
+    StorageNeedsCredits: ("used_bytes", "free_bytes", "requested_bytes"),
+    TestWorkspaceFull: ("used_bytes", "limit_bytes", "requested_bytes"),
+}
+
 __all__ = [
     "BY_DATA_CODE",
+    "REPLY_FIELDS",
     "AuthError",
     "CapabilityOff",
     "CollectionModeConflict",
@@ -223,10 +296,13 @@ __all__ = [
     "Forbidden",
     "InvalidCredentials",
     "InvalidRequest",
+    "KeyLimitReached",
     "LimitExceeded",
     "NotFound",
     "OutOfCredits",
     "RecordTooLarge",
+    "StorageNeedsCredits",
+    "TestWorkspaceFull",
     "Throttled",
     "VersionConflict",
     "WorkspaceLimit",

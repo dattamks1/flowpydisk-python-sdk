@@ -19,8 +19,10 @@ from flowpydisk import (
     Data,
     FlowpyDisk,
     FlowpyDiskError,
+    KeyLimitReached,
     LimitExceeded,
     NotFound,
+    verify_webhook,
 )
 from flowpydisk._errors import (
     CapabilityOff,
@@ -31,6 +33,8 @@ from flowpydisk._errors import (
     InvalidCredentials,
     OutOfCredits,
     RecordTooLarge,
+    StorageNeedsCredits,
+    TestWorkspaceFull,
     VersionConflict,
     WorkspaceLimit,
 )
@@ -316,7 +320,10 @@ def test_record_batch(data, srv):
         (403, "forbidden", Forbidden, AuthError),
         (403, "capability_off", CapabilityOff, AuthError),
         (402, "out_of_credits", OutOfCredits, LimitExceeded),
+        (402, "key_limit_reached", KeyLimitReached, LimitExceeded),
+        (402, "storage_needs_credits", StorageNeedsCredits, LimitExceeded),
         (409, "workspace_limit", WorkspaceLimit, LimitExceeded),
+        (409, "test_workspace_full", TestWorkspaceFull, LimitExceeded),
         (413, "record_too_large", RecordTooLarge, LimitExceeded),
         (409, "collection_mode_conflict", CollectionModeConflict, FlowpyDiskError),
         (409, "external_ref_taken", ExternalRefTaken, FlowpyDiskError),
@@ -338,6 +345,24 @@ def test_an_unknown_code_falls_back_to_the_status_class(data, srv):
     with pytest.raises(AuthError) as err:
         data.me()
     assert type(err.value) is AuthError
+
+
+def test_the_credit_refusals_carry_their_numbers(data, srv):
+    limit = {"limit": "5.000", "spent": "5.100", "period": "day", "resets_at": "2027-01-01T00:00:00+00:00"}
+    srv.reply(402, {"code": "key_limit_reached", "detail": "x", **limit})
+    with pytest.raises(KeyLimitReached) as spent:
+        data.me()
+    assert {name: getattr(spent.value, name) for name in limit} == limit
+    sizes = {"used_bytes": 9, "free_bytes": 10, "requested_bytes": 2}
+    srv.reply(402, {"code": "storage_needs_credits", "detail": "x", **sizes})
+    with pytest.raises(StorageNeedsCredits) as full:
+        data.me()
+    assert {name: getattr(full.value, name) for name in sizes} == sizes
+    sizes = {"used_bytes": 9, "limit_bytes": 10, "requested_bytes": 2}
+    srv.reply(409, {"code": "test_workspace_full", "detail": "x", **sizes})
+    with pytest.raises(TestWorkspaceFull) as room:
+        data.me()
+    assert {name: getattr(room.value, name) for name in sizes} == sizes
 
 
 def test_version_conflict_carries_the_current_record(data, srv):
@@ -1026,3 +1051,26 @@ def test_waiting_for_a_job(data, srv, monkeypatch):
     assert err.value.code == "job_not_finished" and err.value.detail["state"] == "running"
     data.jobs.list(WS, limit=2)
     assert srv.last.url.path == f"/data/v1/workspaces/{WS}/jobs" and srv.last.url.params["limit"] == "2"
+
+
+def test_webhooks_are_read(data, srv):
+    root = f"/data/v1/workspaces/{WS}/webhooks"
+    data.webhooks.list(WS)
+    assert (srv.last.method, srv.last.url.path) == ("GET", root)
+    data.webhooks.get(WS, "a/b")
+    assert srv.last.url.raw_path.decode() == f"{root}/a%2Fb"
+    data.webhooks.deliveries(WS, "h")
+    assert (srv.last.url.path, str(srv.last.url.query, "ascii")) == (f"{root}/h/deliveries", "")
+    data.webhooks.deliveries(WS, "h", status="failed", limit=2, cursor="c")
+    assert dict(srv.last.url.params) == {"status": "failed", "limit": "2", "cursor": "c"}
+
+
+def test_the_signature_example_of_the_data_api_guide():
+    v1 = "11bf4466ea17c3df3fd743af0b435368e16b7a05eb8eced85e8c4670767bdec5"
+    for header in (
+        f"t=1700000000,v1={v1}",
+        f"t=1700000000,v1={'0' * 64},v1={v1}",
+    ):  # one secret, and two after a rotation
+        assert verify_webhook("whsec_test", header, b'{"id":"1"}', now=1700000010)
+        assert not verify_webhook("whsec_test", header, b'{"id":"2"}', now=1700000010)
+        assert not verify_webhook("whsec_test", header, b'{"id":"1"}', now=1700000301)
