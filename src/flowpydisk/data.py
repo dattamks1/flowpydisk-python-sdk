@@ -37,6 +37,7 @@ from .data_backups import DataBackups
 from .data_files import UNSET, DataFiles, _Unset
 from .data_jobs import DataJobs
 from .data_links import DataLinks
+from .data_webhooks import DataWebhooks
 
 DEFAULT_DATA_BASE_URL = "https://app.flowpydisk.com/data/v1"
 
@@ -93,6 +94,9 @@ OPERATION_METHODS = {
     "data_create_erase": "workspaces.erase",
     "data_list_jobs": "jobs.list",
     "data_get_jobs": "jobs.get",
+    "data_list_webhooks": "webhooks.list",
+    "data_get_webhooks": "webhooks.get",
+    "data_list_webhook_deliveries": "webhooks.deliveries",
     "data_list_backups": "backups.list_all",
     "data_list_workspace_backups": "backups.list",
     "data_get_workspace_backups": "backups.get",
@@ -120,6 +124,7 @@ CONSOLE_ONLY = frozenset(
         "data_verify_sign_in_second_step",
         "data_list_keys",
         "data_create_keys",
+        "data_update_keys",
         "data_delete_keys",
         "data_list_members",
         "data_update_members",
@@ -132,6 +137,13 @@ CONSOLE_ONLY = frozenset(
         "data_get_audit_export",
         "data_list_workspace_audit",
         "data_get_workspace_audit_export",
+        "data_create_webhooks",
+        "data_update_webhooks",
+        "data_delete_webhooks",
+        "data_create_webhooks_rotate",
+        "data_create_webhooks_resume",
+        "data_create_webhooks_test",
+        "data_create_webhook_deliveries_redeliver",
     }
 )
 
@@ -207,13 +219,18 @@ class Workspaces:
         external_ref: str | None = None,
         *,
         scopes: str | None = None,
+        mode: str | None = None,
         idempotency_key: str | None = None,
     ) -> dict:
         """A new workspace. With ``idempotency_key`` the call is retried and still makes one (M8972).
 
         The ``external_ref`` of a deleted workspace may be used again. That one then has none, also when restored.
-        ``scopes="required"`` makes every read of its content name a reader from the start (see `Data.as_reader`)."""
+        ``scopes="required"`` makes every read of its content name a reader from the start (see `Data.as_reader`).
+        A key makes workspaces of its own ``mode``, so it may be left out: a test key (``fdd_test_...``) makes the
+        account's one test workspace, and a second is refused with `WorkspaceLimit`."""
         body: dict[str, Any] = {"label": label}
+        if mode is not None:
+            body["mode"] = mode
         if scopes is not None:
             body["scopes"] = scopes
         if external_ref is not None:
@@ -498,6 +515,7 @@ class Records:
         if_version: int | None = None,
         version: int | None = None,
     ) -> dict:
+        """Delete a record. Its data and tags are emptied for good, its id, version and scope stay."""
         _versions(if_version, version)
         params = {k: v for k, v in (("if_version", if_version), ("version", version)) if v is not None}
         return self._c.request(
@@ -772,6 +790,7 @@ class Data(_HttpClient):
         self.files = DataFiles(self)
         self.links = DataLinks(self)
         self.jobs = DataJobs(self)
+        self.webhooks = DataWebhooks(self)
         self.backups = DataBackups(self)
 
     def as_reader(
@@ -817,11 +836,13 @@ class Data(_HttpClient):
         return f"<Data base_url={self.base_url!r}>"
 
     def me(self) -> dict:
-        """The account, plan, credit balance (`credits`), workspace usage and this credential."""
+        """The account, plan, credit balance (`credits`), workspace usage and this credential (``caller``, with its
+        ``mode``, ``live`` or ``test``)."""
         return self.request("GET", "me")
 
     def credits(self, *, limit: int | None = None) -> dict:
-        """The credit balance, the newest ledger rows, the packs on sale and the storage used and free."""
+        """The credit balance, the newest ledger rows, the packs on sale and the storage used and free. A test key gets
+        its own limit and spend (``key_credits``) and no balance."""
         params = {} if limit is None else {"limit": limit}
         return self.request("GET", "credits", params=params)
 
@@ -837,7 +858,7 @@ class Data(_HttpClient):
         """Storage, tokens, compute and credits spent over a period (``date_from`` inclusive, ``date_to`` exclusive,
         UTC dates, at most 366 days, default this month so far). ``by_day=True`` adds ``by_day``, the tokens, compute
         and credits of each UTC day, and ``by_boundary=True`` adds ``by_boundary``. ``workspace_id`` counts one
-        workspace only."""
+        workspace only. A test key's totals count test workspaces only."""
         params = {"from": date_from, "to": date_to, "by": "day" if by_day else None, "workspace_id": workspace_id}
         params["group_by"] = "boundary" if by_boundary else None
         return self.request("GET", "usage", params=_given(**params))

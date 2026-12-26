@@ -35,6 +35,10 @@ release may break the API.
 - `approval_id` on the two canvas card operations that can need a person's approval.
 - `Data.search`: filters by tag and along links, and each hit's links. `usage`: split by boundary, and for one workspace.
 - `Data.search`: `full_text`, `min_score`, `include_facts`, `facts_limit` and `fold`. `memories.search`: `min_score` and `fold`.
+- `Data`: `webhooks` (list, get, deliveries), to read a workspace's webhooks and what was sent. They are made and changed in the Data console.
+- `Data`: test keys (`fdd_test_...`) and the test workspace. `workspaces.create(..., mode="test")`, and `account` names the key's `mode`.
+- `KeyLimitReached`, `StorageNeedsCredits` and `TestWorkspaceFull`, each with the numbers of the reply.
+- `rag.list_search(..., include="rows")`: a passage that is a table's row comes as a `row`, with its table, in a space whose table rows are indexed.
 
 ## [0.1.03] - 2026-12-20
 
