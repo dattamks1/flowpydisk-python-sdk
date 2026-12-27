@@ -2,10 +2,14 @@
 
 All notable changes to this package are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses
-[Semantic Versioning](https://semver.org/). While the version is 0.0.x, a
+[Semantic Versioning](https://semver.org/). While the version is 0.x, a
 release may break the API.
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-27
+
+The `Data` client covers the whole developer data API: scopes, links, your own facts, test keys and webhooks. Read the breaking changes before you upgrade.
 
 ### Removed
 
@@ -34,6 +38,7 @@ release may break the API.
 - `EstimateOverBalance`, with the `estimate`, when the free credits do not cover the work.
 - `approval_id` on the two canvas card operations that can need a person's approval.
 - `Data.search`: filters by tag and along links, and each hit's links. `usage`: split by boundary, and for one workspace.
+- `Data.search` and `memories.search`: `mode_reason` in the reply says why `auto` ran as `keyword` (no credits, or meaning search is not available).
 - `Data.search`: `full_text`, `min_score`, `include_facts`, `facts_limit` and `fold`. `memories.search`: `min_score` and `fold`.
 - `Data`: `webhooks` (list, get, deliveries), to read a workspace's webhooks and what was sent. They are made and changed in the Data console.
 - `Data`: test keys (`fdd_test_...`) and the test workspace. `workspaces.create(..., mode="test")`, and `account` names the key's `mode`.

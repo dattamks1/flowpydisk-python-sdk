@@ -146,7 +146,7 @@ for fact in data.memories.iter(ws["id"]):
 ```
 
 - **Indexing:** `workspaces.set_indexing(ws, enabled=..., types={...})` sets the workspace and type levels, `files.index` and `workspaces.index` (up to 500 files) index on request, `files.forget_index` removes a file's index and turns it off, `collections.set_index` and `collections.index` do the same for records. `workspaces.index_status` counts files, records and facts by state. Audio and video are not indexed yet.
-- **Search:** `mode` is `keyword`, `semantic` or `auto` (the default). Semantic search is charged in credits. `auto` with no credits runs as `keyword`, and the reply's `mode` says which ran.
+- **Search:** `mode` is `keyword`, `semantic` or `auto` (the default). Semantic search is charged in credits. `auto` runs as `keyword` with no credits, or when meaning search is not available. The reply's `mode` says which ran and `mode_reason` why.
 - **Facts:** `memories.list`, `iter`, `get`, `search` and `extract`.
 - **New workspaces:** files can be uploaded once `storage.status` is `ready`, about 20 s after the workspace is made. Until then `files.begin` raises with `storage_not_ready`.
 - **Retries:** creates take `idempotency_key=`. Send a fresh UUID per intended change, and the client retries a 429 or 5xx with the same key while the server makes the change once. Without a key a create is sent once and never retried.
