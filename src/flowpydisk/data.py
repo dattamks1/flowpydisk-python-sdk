@@ -703,8 +703,9 @@ class Memories:
     ) -> dict:
         """Search facts: ``{results, mode}``, each hit ``{score, fact, folded}``. The same request as ``Data.search``.
 
-        ``semantic`` is charged in credits and is a 402 at zero credits. ``auto`` (default) at zero runs as
-        ``keyword`` and the returned ``mode`` says which ran. A fact waiting for its vector is found by keyword.
+        ``semantic`` is charged in credits and is a 402 at zero credits. ``auto`` (default) runs as
+        ``keyword`` at zero, and when meaning search is not available: the returned ``mode`` says which ran and
+        ``mode_reason`` why. A fact waiting for its vector is found by keyword.
         The filters keep facts with a source in those files, collections or kinds. No relevance floor unless
         ``min_score`` (0 to 1) is given, which drops meaning hits under it and never a keyword hit.
         Near-identical facts fold by default: a hit of the same subject whose vector is at least 0.95 alike and
@@ -886,8 +887,9 @@ class Data(_HttpClient):
         """Search what is indexed in a workspace: ``{results, mode}``, each hit ``{score, item, passage}``.
 
         ``mode`` is ``auto`` (default, words and meaning fused), ``keyword`` (free) or ``semantic``. Meaning
-        search is charged in credits and ``semantic`` is a 402 at zero credits. ``auto`` at zero runs as
-        ``keyword`` and the returned ``mode`` says which ran.
+        search is charged in credits and ``semantic`` is a 402 at zero credits. ``auto`` runs as
+        ``keyword`` at zero, and when meaning search is not available: the returned ``mode`` says which ran and
+        ``mode_reason`` why.
         ``file_ids`` narrows files and ``collections`` narrows records (naming both searches either), ``kinds``
         (``data_file``, ``record``) narrows what is left. ``limit`` is 1 to 50, default 10.
         Each passage text is cut to 600 characters unless ``full_text`` is ``True``, which returns it whole.
