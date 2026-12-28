@@ -6,7 +6,8 @@ job = data.jobs.wait(ws["id"], job["id"])      # until it has ended
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
 
 from ._errors import FlowpyDiskError
 from ._paths import seg
@@ -26,6 +27,16 @@ class DataJobs:
         """One page, newest first: ``{results, next_cursor, has_more}``."""
         params = {k: v for k, v in (("limit", limit), ("cursor", cursor)) if v is not None}
         return self._c.request("GET", f"workspaces/{seg(workspace_id)}/jobs", params=params)
+
+    def iter(self, workspace_id: str, **filters: Any) -> Iterator[dict]:
+        """Every job, following ``next_cursor``. ``filters`` are `list`'s."""
+        cursor: str | None = filters.pop("cursor", None)
+        while True:
+            page = self.list(workspace_id, cursor=cursor, **filters)
+            yield from page.get("results", [])
+            cursor = page.get("next_cursor")
+            if not cursor:
+                return
 
     def get(self, workspace_id: str, job_id: str) -> dict:
         """``{id, kind, state, total, done, result, error, created_at, finished_at}``."""

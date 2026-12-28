@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from ._errors import FlowpyDiskError, connection_errors
+from ._errors import FlowpyDiskError, connection_errors, upload_errors
 from ._paths import seg
 
 if TYPE_CHECKING:
@@ -58,7 +58,7 @@ def _content(source: str | Path | bytes) -> tuple[bytes | Iterator[bytes], int]:
 
 def _put(upload_url: str, content: bytes | Iterator[bytes], size: int, content_type: str) -> None:
     """Send the bytes to the presigned URL, without this client's key."""
-    with connection_errors():
+    with upload_errors(), connection_errors():
         response = httpx.put(
             upload_url,
             content=content,
@@ -115,8 +115,9 @@ class DataFiles:
         return self._c.request("POST", self._base(workspace_id), json=body, headers=headers)
 
     def complete(self, workspace_id: str, file_id: str) -> dict:
-        """Mark an uploaded file ``ready``. Safe to repeat."""
-        return self._c.request("POST", f"{self._one(workspace_id, file_id)}/complete")
+        """Mark an uploaded file ``ready``. Safe to repeat, so it is sent again after a 429, a 5xx or a dropped
+        connection."""
+        return self._c.request("POST", f"{self._one(workspace_id, file_id)}/complete", repeatable=True)
 
     def upload(
         self,
@@ -182,13 +183,17 @@ class DataFiles:
         return self._c.request("POST", f"{self._one(workspace_id, file_id)}/replace", json=body, headers=headers)
 
     def complete_replace(self, workspace_id: str, file_id: str, replacement_id: str) -> dict:
-        """Give the file the bytes that were sent: ``{file, replaced}``. Safe to repeat.
+        """Give the file the bytes that were sent: ``{file, replaced}``. Safe to repeat, so it is
+        sent again after a 429, a 5xx or a dropped connection.
 
         **The version that was there is removed for good within about a day and cannot be restored.** ``replaced`` is False
         when the bytes and their type are the ones the file already had: nothing is charged then. Raises
         `ReplacementClosed` when a newer one was begun or this one is over a day old. The file was not changed by it."""
         return self._c.request(
-            "POST", f"{self._one(workspace_id, file_id)}/replace/complete", json={"replacement_id": replacement_id}
+            "POST",
+            f"{self._one(workspace_id, file_id)}/replace/complete",
+            json={"replacement_id": replacement_id},
+            repeatable=True,
         )
 
     def replace(

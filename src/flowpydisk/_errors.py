@@ -78,6 +78,22 @@ def connection_errors() -> Iterator[None]:
         raise ConnectionFailed(f"The server did not answer ({type(exc).__name__}).") from exc
 
 
+@contextmanager
+def upload_errors() -> Iterator[None]:
+    """Raise what the HTTP library says when more or fewer bytes are sent than were announced: the file was written to
+    while it was read. It comes from under ``httpx``, so it is known by its name."""
+    try:
+        yield
+    except Exception as exc:
+        found = exc.__cause__ if isinstance(exc, ConnectionFailed) else exc
+        if type(found).__name__ != "LocalProtocolError":
+            raise
+        raise FlowpyDiskError(
+            "The file changed while it was being uploaded, so its size is not the one announced. Upload it again.",
+            code="file_changed",
+        ) from exc
+
+
 class AuthError(FlowpyDiskError):
     """401 and 403. The key is wrong, expired, or not allowed to do this."""
 

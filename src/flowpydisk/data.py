@@ -30,9 +30,10 @@ from typing import Any
 
 import httpx
 
-from ._client import DEFAULT_RETRIES, DEFAULT_TIMEOUT, _HttpClient, one_write
+from ._client import DEFAULT_RETRIES, DEFAULT_TIMEOUT, _HttpClient
 from ._errors import BY_DATA_CODE, BY_STATUS, FlowpyDiskError
 from ._paths import seg
+from ._retry import one_write
 from .data_backups import DataBackups
 from .data_browser_keys import DataBrowserKeys
 from .data_files import UNSET, DataFiles, _Unset
@@ -119,6 +120,8 @@ CONSOLE_ONLY = frozenset(
         "data_put_billing_profile",
         "data_list_billing_invoices",
         "data_get_billing_invoice_pdf",
+        "data_list_billing_credit_notes",
+        "data_get_billing_credit_note_pdf",
         "data_list_accounts",
         "data_list_accounts_inactive",
         "data_restore_account",
@@ -162,6 +165,8 @@ HELPERS = frozenset(
         "workspaces.set_descriptions",
         "links.iter",
         "jobs.wait",
+        "jobs.iter",
+        "webhooks.iter_deliveries",
         "as_reader",
         "workspaces.iter",
         "workspaces.wait_until_ready",
@@ -211,11 +216,11 @@ class Workspaces:
             params["deleted"] = "true"
         return self._c.request("GET", "workspaces", params=params)
 
-    def iter(self, page_size: int | None = None) -> Iterator[dict]:
-        """Every workspace, following ``next_page`` until it is null."""
+    def iter(self, page_size: int | None = None, *, deleted: bool = False) -> Iterator[dict]:
+        """Every workspace, following ``next_page`` until it is null. ``deleted`` as in `list`."""
         page: int | None = 1
         while page is not None:
-            body = self.list(page=page, page_size=page_size)
+            body = self.list(page=page, page_size=page_size, deleted=deleted)
             yield from body.get("results", [])
             page = body.get("next_page")
 
@@ -472,8 +477,8 @@ class Records:
         version: int | None = None,
         scope: dict | None = None,
     ) -> dict:
-        """Create or replace. ``if_version`` is for store collections, ``version`` for sync. A guarded write that was
-        saved but whose answer was lost is not reported as a `VersionConflict` by its retry (M9246). ``scope`` says who
+        """Create or replace. ``if_version`` is for store collections, ``version`` for sync (a store
+        collection refuses it). A guarded write that was saved but whose answer was lost is not reported as a `VersionConflict` by its retry (M9246). ``scope`` says who
         may read it, ``{"boundary": "account:42", "visible_to": ["user:7"]}``: a new record in a workspace that
         requires scopes needs one, with at least one label in ``visible_to``. ``boundary`` may be left out."""
         _versions(if_version, version)
@@ -522,7 +527,8 @@ class Records:
         if_version: int | None = None,
         version: int | None = None,
     ) -> dict:
-        """Delete a record. Its data and tags are emptied for good, its id, version and scope stay."""
+        """Delete a record. Its data and tags are emptied for good, its id, version and scope stay. ``if_version`` is
+        for store collections, ``version`` for sync (a store collection refuses it)."""
         _versions(if_version, version)
         params = {k: v for k, v in (("if_version", if_version), ("version", version)) if v is not None}
         return self._c.request(
@@ -642,7 +648,7 @@ class Memories:
 
     def iter(self, workspace_id: str, **filters: Any) -> Iterator[dict]:
         """Every fact, following ``next_cursor`` until it is null. ``filters`` are those of ``list``."""
-        cursor = None
+        cursor: str | None = filters.pop("cursor", None)
         while True:
             page = self.list(workspace_id, cursor=cursor, **filters)
             yield from page.get("results", [])

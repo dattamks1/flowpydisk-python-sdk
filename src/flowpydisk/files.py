@@ -29,14 +29,16 @@ a deliberate v2 line rather than an oversight.
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from typing import Any, BinaryIO
 
 import httpx
 
-from ._errors import ConnectionFailed, FlowpyDiskError, LimitExceeded, connection_errors
+from ._errors import ConnectionFailed, FlowpyDiskError, LimitExceeded, connection_errors, upload_errors
+from ._retry import RETRYABLE_STATUS, backoff, one_write
 
-#: How many times one part is re-sent before the upload gives up. Parts are the
+#: How many times one part is sent before the upload gives up. Parts are the
 #: one place a retry is unambiguously safe: a part is addressed by number and
 #: re-sending it replaces it, so unlike a POST there is no way to end up with
 #: two of anything.
@@ -58,8 +60,9 @@ PART_TIMEOUT = 300.0
 SINGLE_PUT_TIMEOUT = 900.0
 
 #: A part PUT that comes back with one of these is not retried. 400 and 404 mean
-#: the presigned URL is wrong or expired and re-sending sends it again; 413 means
-#: the part is too big and will be too big next time. Matches the web client's
+#: the request or the upload behind it is wrong, and another link changes neither;
+#: 413 means the part is too big and will be too big next time. A link that expired
+#: is a 403, and each try has a new one. Matches the web client's
 #: `FINAL_PART_STATUSES`, and the two should stay matched.
 FINAL_PART_STATUSES = frozenset({400, 404, 413})
 
@@ -104,17 +107,26 @@ class Files:
 
         started = self._c.post(
             "storage/uploads",
-            json={"name": name or src.name, "size_bytes": size, "folder": folder, "kind": kind, **extra},
+            json={
+                "name": name or src.name,
+                "size_bytes": size,
+                "folder": folder,
+                "kind": kind,
+                **self._in_parts(size),
+                **extra,
+            },
         )
         file_id = started["file"]["id"]
 
         with src.open("rb") as fh:
             try:
+                body: dict[str, Any] = {}
                 if started.get("upload_id"):
-                    parts = self._send_parts(file_id, fh, started)
-                    return self._c.post(f"storage/uploads/{file_id}/complete", json={"parts": parts})
-                self._single_put(started["upload"], fh, size)
-                return self._c.post(f"storage/uploads/{file_id}/complete", json={})
+                    body["parts"] = self._send_parts(f"storage/uploads/{file_id}/parts", fh, started)
+                else:
+                    self._single_put(started["upload"], fh, size)
+                # The server lets one finish of an upload run at a time, and answers a repeat with the finished file.
+                return self._c.post(f"storage/uploads/{file_id}/complete", json=body, repeatable=True)
             except Exception:
                 # Abort rather than leave the reservation and the staged parts
                 # behind. The sweep would eventually collect them (steps 2 and
@@ -142,18 +154,31 @@ class Files:
         size = src.stat().st_size
         self._refuse_over_cap(src, size)
 
-        started = self._c.post(f"storage/files/{file_id}/content/upload", json={"size_bytes": size, **extra})
+        started = self._c.post(
+            f"storage/files/{file_id}/content/upload", json={"size_bytes": size, **self._in_parts(size), **extra}
+        )
+        # Which attempt this is: every later step names it.
+        attempt = {"object_key": (started if started.get("upload_id") else started["upload"])["object_key"]}
         # No try/abort here, unlike `upload`, and the asymmetry is the API's
         # rather than an oversight: there is no `/content/abort`. An abandoned
         # replacement is collected by the same inactivity sweep that collects
         # an abandoned upload (uploads step 3). Calling `/uploads/{id}/abort`
         # would address a different reservation entirely.
         with src.open("rb") as fh:
+            body: dict[str, Any] = dict(attempt)
             if started.get("upload_id"):
-                parts = self._send_parts(file_id, fh, started, endpoint="files/{id}/content/parts")
-                return self._c.post(f"storage/files/{file_id}/content/complete", json={"parts": parts})
-            self._single_put(started["upload"], fh, size)
-            return self._c.post(f"storage/files/{file_id}/content/complete", json={})
+                body["parts"] = self._send_parts(f"storage/files/{file_id}/content/parts", fh, started, **attempt)
+            else:
+                self._single_put(started["upload"], fh, size)
+            # Not safe to run twice, unlike `upload`'s: a second run finds the staged bytes already moved. With a key
+            # the server runs it once and gives its first answer again.
+            return self._c.post(f"storage/files/{file_id}/content/complete", json=body, headers=one_write())
+
+    def _in_parts(self, size: int) -> dict[str, bool]:
+        """Asks for a resumable upload above the advertised threshold. A server that cannot do one answers with a single
+        PUT, so what is sent follows the answer."""
+        threshold = self.limits().get("multipart_threshold_bytes")
+        return {"multipart": True} if threshold and size > threshold else {}
 
     def _refuse_over_cap(self, src: Path, size: int) -> None:
         cap = self.limits().get("max_file_bytes")
@@ -195,12 +220,13 @@ class Files:
 
     def _single_put(self, upload: dict[str, Any], fh: BinaryIO, size: int) -> None:
         """One PUT of the whole body to the presigned target."""
-        response = self._blob_put(
-            upload["url"],
-            fh.read(),
-            SINGLE_PUT_TIMEOUT,
-            headers={"Content-Length": str(size)},
-        )
+        with upload_errors():
+            response = self._blob_put(
+                upload["url"],
+                fh.read(),
+                SINGLE_PUT_TIMEOUT,
+                headers={"Content-Length": str(size)},
+            )
         if response.status_code >= 400:
             raise FlowpyDiskError(
                 f"The storage service refused the upload ({response.status_code}).",
@@ -208,15 +234,8 @@ class Files:
                 response=response,
             )
 
-    def _send_parts(
-        self,
-        file_id: str,
-        fh: BinaryIO,
-        started: dict[str, Any],
-        *,
-        endpoint: str = "uploads/{id}/parts",
-    ) -> list[dict[str, Any]]:
-        """Every part, in order, each retried on its own.
+    def _send_parts(self, where: str, fh: BinaryIO, started: dict[str, Any], **attempt: str) -> list[dict[str, Any]]:
+        """Every part, in order, each retried on its own. ``where`` gives a part's link.
 
         Returns the `{part_number, etag}` list `complete` wants. A gap in that
         list is refused by the server rather than assembled, on purpose: the
@@ -228,21 +247,30 @@ class Files:
 
         parts: list[dict[str, Any]] = []
         number = 1
-        while True:
-            chunk = fh.read(part_size)
-            if not chunk:
-                break
-            where = f"storage/{endpoint.replace('{id}', file_id)}"
-            target = self._c.post(where, json={"part_number": number})
-            parts.append({"part_number": number, "etag": self._put_part(target["url"], chunk, number)})
+        while chunk := fh.read(part_size):
+            ask = {"part_number": number, **attempt}
+            parts.append({"part_number": number, "etag": self._put_part(where, ask, chunk)})
             number += 1
         return parts
 
-    def _put_part(self, url: str, chunk: bytes, number: int) -> str:
-        last: Exception | None = None
-        for _attempt in range(PART_ATTEMPTS):
+    def _put_part(self, where: str, ask: dict[str, Any], chunk: bytes) -> str:
+        """Send one part and return its etag, with a new link on each try: a long upload outlives some of its links.
+
+        Asking for a link changes nothing about the upload, so that is tried again too, in the same few tries."""
+        number = ask["part_number"]
+        last: FlowpyDiskError | None = None
+        for attempt in range(PART_ATTEMPTS):
+            if last is not None:
+                time.sleep(backoff(last.response, attempt - 1))
             try:
-                response = self._blob_put(url, chunk, PART_TIMEOUT)
+                link = self._c.post(where, json=ask)["url"]
+            except FlowpyDiskError as err:
+                if attempt == PART_ATTEMPTS - 1 or not _worth_another_try(err):
+                    raise
+                last = err
+                continue
+            try:
+                response = self._blob_put(link, chunk, PART_TIMEOUT)
             except ConnectionFailed as err:  # a dropped connection mid-part
                 last = err
                 continue
@@ -260,7 +288,7 @@ class Files:
                     status=response.status_code,
                     response=response,
                 )
-            last = FlowpyDiskError(f"Part {number} failed with {response.status_code}.")
+            last = FlowpyDiskError(f"Part {number} failed with {response.status_code}.", response=response)
         raise FlowpyDiskError(f"Part {number} failed {PART_ATTEMPTS} times: {last}")
 
     def _abort_quietly(self, file_id: str) -> None:
@@ -271,3 +299,7 @@ class Files:
             # caller needs to know why the UPLOAD failed, not why the tidy-up
             # afterwards also failed. The server's sweep collects it either way.
             pass
+
+
+def _worth_another_try(err: FlowpyDiskError) -> bool:
+    return isinstance(err, ConnectionFailed) or err.status in RETRYABLE_STATUS

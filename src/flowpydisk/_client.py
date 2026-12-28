@@ -8,9 +8,8 @@ which is why this file can be finished before the generator is chosen.
 
 from __future__ import annotations
 
-import math
+import json
 import time
-import uuid
 from collections.abc import Iterator
 from typing import Any, Self
 from urllib.parse import urljoin
@@ -29,6 +28,7 @@ from ._errors import (
     connection_errors,
 )
 from ._generated.operations import ALIASES, NAMESPACES
+from ._retry import RETRYABLE_STATUS, backoff, one_write, retry_after
 from ._version import __version__
 from .files import Files
 from .index import Index
@@ -48,17 +48,13 @@ RETRYABLE_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE"})
 #: made once. An unkeyed write may have been made, so its `ConnectionFailed` goes to the caller.
 RESENT_METHODS = frozenset({"GET", "HEAD"})
 
-#: The longest a retry waits, whatever ``Retry-After`` says. The error keeps the server's own number.
-MAX_WAIT = 60.0
-
-#: 5xx and 429 only. A 4xx will be refused identically however many times it is
-#: sent, and retrying it just makes the caller wait to see their own mistake.
-RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
-
 #: Replies that point somewhere else, the set MCP's
 #: `get_project_attachment_download_url` reads. 304 is not here: it answers
 #: `If-None-Match` and keeps its empty-body None.
 REDIRECT_STATUS = frozenset({301, 302, 303, 307, 308})
+
+#: How a listing that does not page by ``offset`` names its next page: ``next_cursor`` is sent back as ``cursor``.
+MARKERS = ("cursor", "before", "after")
 
 DEFAULT_RETRIES = 2
 DEFAULT_TIMEOUT = 30.0
@@ -105,11 +101,18 @@ class _HttpClient:
 
     # -- the one call everything else is built on --------------------------
 
-    def request(self, method: str, path: str, **kw: Any) -> Any:
+    def request(self, method: str, path: str, *, repeatable: bool = False, **kw: Any) -> Any:
         """Send one request, raise on refusal, return the decoded body.
 
         ``path`` is relative to the API root (``storage/files``), so a
         generated operation never has to know the deployment's hostname.
+
+        ``repeatable`` says the server makes this write once however often it is
+        sent, with no key, so it is retried as a read is. Only for a call whose
+        server side is known to work that way, also while the first is running.
+
+        A DELETE answered by a 5xx and then, when it is sent again, by a 404 is
+        done: the thing is gone. It returns None.
         """
         url = urljoin(self.base_url, f"{self._PATH_PREFIX}{path.lstrip('/')}")
         method = method.upper()
@@ -121,25 +124,34 @@ class _HttpClient:
             # Its retry would meet the version its own first attempt saved.
             headers |= one_write()
         keyed = bool(headers.get("Idempotency-Key"))
-        attempts = self.retries + 1 if keyed or method in RETRYABLE_METHODS else 1
+        attempts = self.retries + 1 if keyed or repeatable or method in RETRYABLE_METHODS else 1
 
         last: httpx.Response | None = None
+        maybe_deleted = False
         for attempt in range(attempts):
             final = attempt == attempts - 1
             try:
                 with connection_errors():
                     response = self._http.request(method, url, **kw)
             except ConnectionFailed as exc:
-                if final or not (keyed or method in RESENT_METHODS) or not isinstance(exc.__cause__, _DROPPED):
+                if (
+                    final
+                    or not (keyed or repeatable or method in RESENT_METHODS)
+                    or not isinstance(exc.__cause__, _DROPPED)
+                ):
                     raise
-                time.sleep(_backoff(None, attempt))
+                time.sleep(backoff(None, attempt))
                 continue
             last = response
             if final or not self._retryable(response):
                 break
-            time.sleep(_backoff(response, attempt))
+            # A 429 was refused before anything was done. With a key the server replays its own first answer.
+            maybe_deleted |= method == "DELETE" and not keyed and response.status_code >= 500
+            time.sleep(backoff(response, attempt))
 
         assert last is not None  # noqa: S101 - the loop runs at least once
+        if maybe_deleted and last.status_code == 404:
+            return None
         if last.status_code >= 400:
             self._raise(last)
         if last.status_code in REDIRECT_STATUS:
@@ -185,16 +197,43 @@ class _HttpClient:
 
         The entry is M17 of the mobile app requirements, not of the findings
         register, which has its own unrelated M17.
+
+        Not every listing pages the same way, and some do not page at all. The
+        walk steps by the rows that came, not by ``limit``, because a listing may
+        give fewer than it was asked for. A listing with a ``next_cursor``,
+        ``next_before`` or ``next_after`` is followed by that. It ends when the
+        listing says so (``has_more``, ``count``), on a page shorter than the one
+        before, on an empty page, or when the same rows come again, which is
+        what a listing without pages answers.
         """
-        offset = 0
-        params = dict(kw.pop("params", {}) or {})
+        params = {**(kw.pop("params", {}) or {}), "limit": limit}
+        step: dict[str, Any] = {"offset": 0}
+        given = longest = 0
+        first: set[str] | None = None
         while True:
-            page = self.request("GET", path, params={**params, "limit": limit, "offset": offset}, **kw)
+            page = self.request("GET", path, params={**params, **step}, **kw)
+            told = page if isinstance(page, dict) else {}
             rows = page if isinstance(page, list) else page.get("results", [])
+            marker = next((name for name in MARKERS if f"next_{name}" in told), None)
+            if marker:
+                yield from rows
+                where = told[f"next_{marker}"]
+                if where is None or told.get("has_more") is False or step.get(marker) == where:
+                    return
+                step = {marker: where}
+                continue
+            if given and first is not None and told.get("offset") != given:
+                if _same_rows(first, rows):
+                    return
+                first = None  # it does page
             yield from rows
-            if len(rows) < limit:
+            if not given:
+                first = {_row_key(row) for row in rows}
+            given += len(rows)
+            if not rows or len(rows) > limit or _ended(told, given, short=len(rows) < longest):
                 return
-            offset += limit
+            longest = max(longest, len(rows))
+            step = {"offset": given}
 
     def _retryable(self, response: httpx.Response) -> bool:
         if response.headers.get("Idempotent-Replay") == "true":
@@ -234,7 +273,7 @@ class _HttpClient:
             "response": response,
         }
         if cls is Throttled:
-            raise Throttled(message, retry_after=_retry_after(response), **kw)
+            raise Throttled(message, retry_after=retry_after(response), **kw)
         if cls is VersionConflict:
             kw["current"] = body.get("current") if isinstance(body, dict) else None
         if cls is FactNotCurrentError:
@@ -250,11 +289,26 @@ class _HttpClient:
 _DROPPED = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError, httpx.ProxyError)
 
 
-def one_write() -> dict[str, str]:
-    """A fresh ``Idempotency-Key`` for one call of a write that names the version it expects. Its retries carry the
-    same key, so a write that was saved but answered by an error gets its own first reply, not a conflict with
-    itself."""
-    return {"Idempotency-Key": str(uuid.uuid4())}
+def _ended(page: dict, given: int, *, short: bool) -> bool:
+    """Whether a listing has no more rows after the ``given`` ones: in its own words, else by a ``short`` page."""
+    if isinstance(page.get("has_more"), bool):
+        return not page["has_more"]
+    if isinstance(page.get("count"), int):
+        return given >= page["count"]
+    return short
+
+
+def _row_key(row: Any) -> str:
+    """What tells one row of a listing from another. Its id where it has one: a signed link in it changes each time."""
+    if isinstance(row, dict) and row.get("id") is not None:
+        row = [row.get("kind"), row.get("type"), row["id"]]
+    return json.dumps(row, sort_keys=True, default=str)
+
+
+def _same_rows(first: set[str], rows: list) -> bool:
+    """Whether ``rows`` are the ``first`` page again, but for a few that came, went or moved meanwhile."""
+    again = {_row_key(row) for row in rows}
+    return 2 * len(first & again) > min(len(first), len(again))
 
 
 def _code(response: httpx.Response) -> str | None:
@@ -388,28 +442,3 @@ def _redirect(response: httpx.Response) -> dict:
         status=response.status_code,
         response=response,
     )
-
-
-def _retry_after(response: httpx.Response) -> float | None:
-    raw = response.headers.get("Retry-After")
-    if not raw:
-        return None
-    try:
-        told = float(raw)
-        return told if math.isfinite(told) and told >= 0 else None
-    except ValueError:
-        # The header also allows an HTTP-date. Rare here, and a wrong number is
-        # worse than none: a caller who sleeps on a misparsed date sleeps for
-        # the wrong length and blames the SDK.
-        return None
-
-
-def _backoff(response: httpx.Response | None, attempt: int) -> float:
-    """The server's number if it gave one, otherwise 0.5s, 1s, 2s, and never more than `MAX_WAIT`.
-
-    `Retry-After` wins over the schedule, always. The server knows when its
-    window reopens and the client is guessing; ignoring it is how a client
-    retries into the same 429 three times and calls the API flaky.
-    """
-    told = _retry_after(response) if response is not None else None
-    return min(told if told is not None else 0.5 * (2**attempt), MAX_WAIT)
