@@ -9,6 +9,9 @@
 presigned URL without this client's key: that URL is signed into itself and belongs to the storage
 service. A failed PUT raises and leaves the file `pending`, and a pending file nobody completes is
 removed after a day. Retry with the same ``external_ref`` and the server answers the same file again.
+
+`replace` gives a file new bytes, in the same three steps (`begin_replace`, your PUT, `complete_replace`). The version
+that was there is removed for good within about a day and cannot be restored.
 """
 
 from __future__ import annotations
@@ -43,6 +46,31 @@ class _Unset:
 
 
 UNSET = _Unset()
+
+
+def _content(source: str | Path | bytes) -> tuple[bytes | Iterator[bytes], int]:
+    """The bytes to send, a file's in pieces, and how many there are."""
+    if isinstance(source, (bytes, bytearray)):
+        return bytes(source), len(source)
+    path = Path(source)
+    return _chunks(path), path.stat().st_size
+
+
+def _put(upload_url: str, content: bytes | Iterator[bytes], size: int, content_type: str) -> None:
+    """Send the bytes to the presigned URL, without this client's key."""
+    with connection_errors():
+        response = httpx.put(
+            upload_url,
+            content=content,
+            headers={"Content-Type": content_type, "Content-Length": str(size)},
+            timeout=PUT_TIMEOUT,
+        )
+    if response.status_code >= 400:
+        raise FlowpyDiskError(
+            f"The storage service refused the upload ({response.status_code}).",
+            status=response.status_code,
+            response=response,
+        )
 
 
 class DataFiles:
@@ -108,13 +136,9 @@ class DataFiles:
         if isinstance(source, (bytes, bytearray)):
             if not name:
                 raise ValueError("name is required when uploading bytes.")
-            content: bytes | Iterator[bytes] = bytes(source)
-            size = len(content)  # type: ignore[arg-type]
         else:
-            path = Path(source)
-            name = name or path.name
-            content = _chunks(path)
-            size = path.stat().st_size
+            name = name or Path(source).name
+        content, size = _content(source)
         content_type = content_type or mimetypes.guess_type(name)[0] or DEFAULT_CONTENT_TYPE
         ticket = self.begin(
             workspace_id,
@@ -126,25 +150,75 @@ class DataFiles:
             metadata=metadata,
             scope=scope,
         )
-        with connection_errors():
-            response = httpx.put(
-                ticket["upload_url"],
-                content=content,
-                headers={"Content-Type": content_type, "Content-Length": str(size)},
-                timeout=PUT_TIMEOUT,
-            )
-        if response.status_code >= 400:
-            raise FlowpyDiskError(
-                f"The storage service refused the upload ({response.status_code}).",
-                status=response.status_code,
-                response=response,
-            )
+        _put(ticket["upload_url"], content, size, content_type)
         done = self.complete(workspace_id, ticket["file"]["id"])
         if done.get("content_withheld") and not ticket["file"].get("content_withheld"):
             # Completing a file is a write on one that is there already, so its reply holds the states only. Its
             # content is what this call just began.
             done = {**ticket["file"], **{k: v for k, v in done.items() if k != "content_withheld"}}
         return done
+
+    def begin_replace(
+        self,
+        workspace_id: str,
+        file_id: str,
+        size_bytes: int,
+        *,
+        content_type: str | None = None,
+        name: str | None = None,
+        if_version: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict:
+        """Start to replace a file's bytes: ``{file, replacement, upload_url, note}``. PUT exactly ``size_bytes`` of the
+        content type to the URL, then `complete_replace` with ``replacement["id"]``. The file is as it was until then.
+
+        ``content_type`` and ``name`` stay the file's own when left out. In a workspace that requires scopes, a client that
+        does not read as somebody who sees the file (`Data.as_reader`) must pass ``content_type``, and ``replacement``
+        then does not repeat it. With ``if_version`` a file at another version raises `VersionConflict`, here or at the
+        end. Beginning another closes this one."""
+        given = (("content_type", content_type), ("name", name), ("if_version", if_version))
+        body = {"size_bytes": size_bytes, **{k: v for k, v in given if v is not None}}
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
+        return self._c.request("POST", f"{self._one(workspace_id, file_id)}/replace", json=body, headers=headers)
+
+    def complete_replace(self, workspace_id: str, file_id: str, replacement_id: str) -> dict:
+        """Give the file the bytes that were sent: ``{file, replaced}``. Safe to repeat.
+
+        **The version that was there is removed for good within about a day and cannot be restored.** ``replaced`` is False
+        when the bytes and their type are the ones the file already had: nothing is charged then. Raises
+        `ReplacementClosed` when a newer one was begun or this one is over a day old. The file was not changed by it."""
+        return self._c.request(
+            "POST", f"{self._one(workspace_id, file_id)}/replace/complete", json={"replacement_id": replacement_id}
+        )
+
+    def replace(
+        self,
+        workspace_id: str,
+        file_id: str,
+        source: str | Path | bytes,
+        *,
+        content_type: str | None = None,
+        name: str | None = None,
+        if_version: int | None = None,
+    ) -> dict:
+        """Give a file new bytes in one call: begin, PUT, complete. Answers ``{file, replaced}``.
+
+        The file keeps its id, ``external_ref``, tags, metadata, scope and links, and is indexed again when it was. **The
+        version that was there is removed for good within about a day and cannot be restored**: `restore` brings back a
+        deleted file, never a replaced version. Until the platform turns this on it raises ``not_found``.
+
+        ``source`` is a path or the bytes. A path supplies ``content_type`` (guessed from its name), and never the file's
+        ``name``. For bytes, or when nothing can be guessed, the file's own type stays."""
+        if content_type is None and not isinstance(source, (bytes, bytearray)):
+            content_type = mimetypes.guess_type(Path(source).name)[0]
+        content, size = _content(source)
+        ticket = self.begin_replace(
+            workspace_id, file_id, size, content_type=content_type, name=name, if_version=if_version
+        )
+        new = ticket["replacement"]
+        # Left out of the reply only for a caller who had to send it.
+        _put(ticket["upload_url"], content, size, new.get("content_type") or content_type or DEFAULT_CONTENT_TYPE)
+        return self.complete_replace(workspace_id, file_id, new["id"])
 
     def get(self, workspace_id: str, file_id: str) -> dict:
         return self._c.request("GET", self._one(workspace_id, file_id))
@@ -242,13 +316,16 @@ class DataFiles:
         return self._c.request("DELETE", self._one(workspace_id, file_id), params=params)
 
     def restore(self, workspace_id: str, file_id: str) -> dict:
-        """Bring a soft deleted file back. Answers the file. Free. A live file answers unchanged.
+        """Bring a soft deleted file back. Answers the file. Free. A live file answers unchanged. Never brings back a
+        version that was replaced.
 
         Raises a 409 error with code ``file_ref_taken`` when a live file holds its ``external_ref``."""
         return self._c.request("POST", f"{self._one(workspace_id, file_id)}/restore")
 
     def download_link(self, workspace_id: str, file_id: str, *, as_attachment: bool = False) -> dict:
-        """A short lived link: ``{url, expires_in}``. Each link is metered."""
+        """A short lived link: ``{url, expires_in}``. Each link is metered. A browser opens it as a link, an image or a
+        frame. A script in your web page cannot ``fetch`` it, nor PUT to an ``upload_url``: the storage allows only our
+        own sites."""
         return self._c.request(
             "POST", f"{self._one(workspace_id, file_id)}/download-link", json={"as_attachment": as_attachment}
         )

@@ -3,9 +3,25 @@
 All notable changes to this package are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses
 [Semantic Versioning](https://semver.org/). While the version is 0.x, a
-release may break the API.
+release may break the API. Each new release raises the last number: 0.3.1, 0.3.2 and so on.
 
 ## [Unreleased]
+
+## [0.3.0] - 2026-12-28
+
+Replace a file and keep its id, write many records in one call, and make short-lived keys for a web page. Nothing in 0.2.0 is removed.
+
+### Added
+
+- `data.files.replace`, `begin_replace` and `complete_replace` put new bytes behind the same file id. The old version is removed for good and can't be restored.
+- `data.browser_keys.create` and `delete`: a read only key for a web page, for the origins you name. It lasts 15 minutes unless you say otherwise, and 1 hour at most.
+- `atomic=` on `data.records.batch`, which now takes store collections too.
+- `date_precision` on `data.memories.create` and `update`: `day`, `week`, `month` or `year`.
+- The errors `BatchRefused`, `ReplacementClosed` and `RequestTooLarge`.
+
+### Changed
+
+- `data.records.batch` always sends an `Idempotency-Key`, so it is retried after a 429, a 5xx or a dropped connection.
 
 ## [0.2.0] - 2026-12-27
 
