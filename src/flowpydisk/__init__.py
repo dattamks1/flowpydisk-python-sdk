@@ -21,6 +21,7 @@ cannot change what a caller imports.
 from ._client import DEFAULT_BASE_URL, FlowpyDisk
 from ._errors import (
     AuthError,
+    BatchRefused,
     CapabilityOff,
     CollectionModeConflict,
     ConnectionFailed,
@@ -36,6 +37,8 @@ from ._errors import (
     NotFound,
     OutOfCredits,
     RecordTooLarge,
+    ReplacementClosed,
+    RequestTooLarge,
     StorageNeedsCredits,
     TestWorkspaceFull,
     Throttled,
@@ -57,6 +60,7 @@ __all__ = [
     "SIGNATURE_HEADER",
     "App",
     "AuthError",
+    "BatchRefused",
     "CapabilityOff",
     "CollectionModeConflict",
     "ConnectionFailed",
@@ -75,6 +79,8 @@ __all__ = [
     "NotFound",
     "OutOfCredits",
     "RecordTooLarge",
+    "ReplacementClosed",
+    "RequestTooLarge",
     "StorageNeedsCredits",
     "TestWorkspaceFull",
     "Throttled",

@@ -232,6 +232,25 @@ class RecordTooLarge(LimitExceeded):
     """413 `record_too_large`."""
 
 
+class RequestTooLarge(LimitExceeded):
+    """413 `request_too_large`: the body of the request is over 8 MB. Send less in one call, such as fewer items in a
+    batch. The bytes of a file go to its ``upload_url`` and do not count."""
+
+
+class BatchRefused(FlowpyDiskError):
+    """409 `batch_refused`: an item of an ``atomic`` batch was refused, so nothing was written. ``results`` has one entry
+    per item, ``error`` for the refused ones and ``not_applied`` for the others, or is None when the reply carried none."""
+
+    def __init__(self, message: str, *, results: list | None = None, **kw: Any) -> None:
+        super().__init__(message, **kw)
+        self.results = results
+
+
+class ReplacementClosed(FlowpyDiskError):
+    """409 `replacement_closed`: a newer replacement of the file was begun, or this one was not completed within a day.
+    The file was not changed by it."""
+
+
 class CollectionModeConflict(FlowpyDiskError):
     """409 `collection_mode_conflict`: the collection is in the other mode."""
 
@@ -269,6 +288,9 @@ BY_DATA_CODE: dict[str, type[FlowpyDiskError]] = {
     "workspace_limit": WorkspaceLimit,
     "test_workspace_full": TestWorkspaceFull,
     "record_too_large": RecordTooLarge,
+    "request_too_large": RequestTooLarge,
+    "batch_refused": BatchRefused,
+    "replacement_closed": ReplacementClosed,
     "collection_mode_conflict": CollectionModeConflict,
     "external_ref_taken": ExternalRefTaken,
     "version_conflict": VersionConflict,
@@ -280,12 +302,14 @@ REPLY_FIELDS: dict[type[FlowpyDiskError], tuple[str, ...]] = {
     KeyLimitReached: ("limit", "spent", "period", "resets_at"),
     StorageNeedsCredits: ("used_bytes", "free_bytes", "requested_bytes"),
     TestWorkspaceFull: ("used_bytes", "limit_bytes", "requested_bytes"),
+    BatchRefused: ("results",),
 }
 
 __all__ = [
     "BY_DATA_CODE",
     "REPLY_FIELDS",
     "AuthError",
+    "BatchRefused",
     "CapabilityOff",
     "CollectionModeConflict",
     "ConnectionFailed",
@@ -301,6 +325,8 @@ __all__ = [
     "NotFound",
     "OutOfCredits",
     "RecordTooLarge",
+    "ReplacementClosed",
+    "RequestTooLarge",
     "StorageNeedsCredits",
     "TestWorkspaceFull",
     "Throttled",

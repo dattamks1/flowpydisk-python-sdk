@@ -34,6 +34,7 @@ from ._client import DEFAULT_RETRIES, DEFAULT_TIMEOUT, _HttpClient, one_write
 from ._errors import BY_DATA_CODE, BY_STATUS, FlowpyDiskError
 from ._paths import seg
 from .data_backups import DataBackups
+from .data_browser_keys import DataBrowserKeys
 from .data_files import UNSET, DataFiles, _Unset
 from .data_jobs import DataJobs
 from .data_links import DataLinks
@@ -71,6 +72,8 @@ OPERATION_METHODS = {
     "data_delete_files": "files.delete",
     "data_create_files_complete": "files.complete",
     "data_create_files_restore": "files.restore",
+    "data_create_files_replace": "files.begin_replace",
+    "data_create_files_replace_complete": "files.complete_replace",
     "data_create_files_download_link": "files.download_link",
     "data_create_files_index": "files.index",
     "data_delete_files_index": "files.forget_index",
@@ -97,6 +100,8 @@ OPERATION_METHODS = {
     "data_list_webhooks": "webhooks.list",
     "data_get_webhooks": "webhooks.get",
     "data_list_webhook_deliveries": "webhooks.deliveries",
+    "data_create_browser_keys": "browser_keys.create",
+    "data_delete_browser_keys": "browser_keys.delete",
     "data_list_backups": "backups.list_all",
     "data_list_workspace_backups": "backups.list",
     "data_get_workspace_backups": "backups.get",
@@ -163,6 +168,7 @@ HELPERS = frozenset(
         "records.iter",
         "files.iter",
         "files.upload",
+        "files.replace",
     }
 )
 
@@ -347,8 +353,9 @@ class Workspaces:
 
     def erase(self, workspace_id: str, *, confirm: str, boundary: str | None = None, label: str | None = None) -> dict:
         """Delete everything of one ``boundary`` or one ``label`` for good. It cannot be undone. ``confirm`` is the
-        same value again. By label, what others can see too only loses the label. The answer is a job, see
-        `DataJobs.wait`. Backups made before keep the data until they expire."""
+        same value again. By label, what others can see too only loses the label. Browser keys that name it end,
+        and the job's result does not count them. The answer is a job, see `DataJobs.wait`. Backups made before keep the
+        data until they expire."""
         if (boundary is None) == (label is None):
             raise ValueError("Give one of boundary or label.")
         body = {"boundary": boundary} if label is None else {"label": label}
@@ -564,16 +571,37 @@ class Records:
                 return
 
     def batch(
-        self, workspace_id: str, collection: str, items: list[dict], *, idempotency_key: str | None = None
+        self,
+        workspace_id: str,
+        collection: str,
+        items: list[dict],
+        *,
+        atomic: bool = False,
+        idempotency_key: str | None = None,
     ) -> dict:
-        """Apply sync writes, each on its own: ``{results: [...]}``, one per item.
+        """Write and delete many records in one call: ``{results: [...]}``, one per item, in order.
 
-        With ``idempotency_key`` the call is retried and the first answer replayed (M8972)."""
+            data.records.batch(ws["id"], "orders", [
+                {"op": "upsert", "external_id": "o-1", "data": {"total": 5}, "if_version": 4},
+                {"op": "delete", "external_id": "o-2"},
+            ])
+
+        At most ``data.me()["limits"]["record_batch_max"]`` items. In a store collection an item may have ``if_version``,
+        and an upsert without ``external_id`` gets one from the server. In a sync collection each item has your
+        ``version``. Each item is applied on its own: a refused one has ``reason`` ``error`` with ``error`` and
+        ``message``, and raises nothing. ``atomic=True`` writes all of them or none, and raises `BatchRefused` with the
+        ``results`` when one is refused.
+
+        The call always carries an ``Idempotency-Key``, a fresh one unless you pass yours, so the client's own retries
+        write once. Pass your own to repeat the call yourself: a store batch sent again under another key writes again."""
+        body: dict[str, Any] = {"items": items}
+        if atomic:
+            body["atomic"] = True
         return self._c.request(
             "POST",
             f"{self._base(workspace_id, collection)}/batch",
-            json={"items": items},
-            headers=_idem(idempotency_key),
+            json=body,
+            headers=_idem(idempotency_key) or one_write(),
         )
 
 
@@ -597,7 +625,8 @@ class Memories:
         """One page of current facts, oldest first: ``{results, next_cursor, has_more}``. Each fact has its
         ``sources`` (the file or record, the passage and the quote) and ``said_on``, the ``Session date:`` its source
         opens with (the earliest of several, ``None`` when none), with ``said_last`` only when its sources name more
-        than one day. ``item_id`` or ``file_id`` keeps facts with a source there. Superseded versions are hidden unless ``include_superseded``. A read key may call it."""
+        than one day. ``date_precision`` is how exactly ``valid_from`` is known: ``day``, ``week``, ``month``, ``year``
+        or ``""`` for not known. ``item_id`` or ``file_id`` keeps facts with a source there. Superseded versions are hidden unless ``include_superseded``. A read key may call it."""
         params = {
             k: v
             for k, v in (
@@ -633,6 +662,7 @@ class Memories:
         *,
         valid_from: str | datetime | None = None,
         valid_to: str | datetime | None = None,
+        date_precision: str | None = None,
         source: str | None = None,
         items: list[dict] | None = None,
         scope: dict | None = None,
@@ -640,13 +670,15 @@ class Memories:
     ) -> dict:
         """Write a fact of your own. The same words from the same ``source`` in the same ``scope`` answer the stored
         fact, so sending it again never makes two. ``items`` names where it came from, at most 20 ends as in
-        `links.create` (files and records). With items and no ``scope`` the fact is read through them."""
+        `links.create` (files and records). With items and no ``scope`` the fact is read through them.
+        ``date_precision`` is how exactly ``valid_from`` is known: ``day``, ``week``, ``month`` or ``year``."""
         dates = (
             (k, v.isoformat() if isinstance(v, datetime) else v)
             for k, v in (("valid_from", valid_from), ("valid_to", valid_to))
         )
         body: dict[str, Any] = {"subject": subject, "statement": statement}
-        body |= {k: v for k, v in (*dates, ("source", source), ("items", items), ("scope", scope)) if v is not None}
+        more = (("date_precision", date_precision), ("source", source), ("items", items), ("scope", scope))
+        body |= {k: v for k, v in (*dates, *more) if v is not None}
         return self._c.request(
             "POST", f"workspaces/{seg(workspace_id)}/memories", json=body, headers=_idem(idempotency_key)
         )
@@ -660,10 +692,12 @@ class Memories:
         subject: str | None = None,
         valid_from: str | datetime | _Unset | None = UNSET,
         valid_to: str | datetime | _Unset | None = UNSET,
+        date_precision: str | _Unset | None = UNSET,
     ) -> dict:
         """Edit a fact: answers the new version, a new ``id`` and ``version`` in the same ``lineage_id``, with the same
         sources. The old version becomes ``superseded``. Only what is given is sent: a date left out stays, and None
-        clears it. A date is an ISO 8601 string or a ``datetime``.
+        clears it. A date is an ISO 8601 string or a ``datetime``. ``date_precision`` (``day``, ``week``, ``month`` or
+        ``year``) works the same way, and a new ``valid_from`` sent without it clears the old one.
 
         Only the current version can be edited: an older id raises `FactNotCurrentError` (a
         `FlowpyDiskError`, 409, code ``fact_not_current``), and ``err.current_id`` is the version to edit. A statement is
@@ -672,7 +706,7 @@ class Memories:
         changes nothing costs none. When nothing would
         change the fact comes back as it is. A read key cannot call it."""
         body: dict[str, Any] = {k: v for k, v in (("statement", statement), ("subject", subject)) if v is not None}
-        for name, value in (("valid_from", valid_from), ("valid_to", valid_to)):
+        for name, value in (("valid_from", valid_from), ("valid_to", valid_to), ("date_precision", date_precision)):
             if not isinstance(value, _Unset):
                 body[name] = value.isoformat() if isinstance(value, datetime) else value
         return self._c.request("PATCH", f"workspaces/{seg(workspace_id)}/memories/{seg(fact_id)}", json=body)
@@ -792,6 +826,7 @@ class Data(_HttpClient):
         self.links = DataLinks(self)
         self.jobs = DataJobs(self)
         self.webhooks = DataWebhooks(self)
+        self.browser_keys = DataBrowserKeys(self)
         self.backups = DataBackups(self)
 
     def as_reader(

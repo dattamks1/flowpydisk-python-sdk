@@ -25,6 +25,7 @@ from flowpydisk import (
     verify_webhook,
 )
 from flowpydisk._errors import (
+    BatchRefused,
     CapabilityOff,
     CollectionModeConflict,
     ExternalRefTaken,
@@ -33,6 +34,8 @@ from flowpydisk._errors import (
     InvalidCredentials,
     OutOfCredits,
     RecordTooLarge,
+    ReplacementClosed,
+    RequestTooLarge,
     StorageNeedsCredits,
     TestWorkspaceFull,
     VersionConflict,
@@ -310,6 +313,28 @@ def test_record_batch(data, srv):
     assert (srv.last.method, srv.last.url.path, srv.body()) == ("POST", f"{R}/batch", {"items": items})
 
 
+def test_an_atomic_batch_raises_with_every_result(data, srv):
+    """M9251: a refused item raises only when the batch is atomic, and the reply says which it was."""
+    items = [{"op": "upsert", "data": {"x": 1}}, {"op": "delete", "external_id": "b", "if_version": 2}]
+    results = [
+        {"external_id": None, "applied": False, "reason": "not_applied", "version": None, "created": False},
+        {"external_id": "b", "applied": False, "reason": "error", "version": 3, "created": False, "error": "E"},
+    ]
+    srv.reply(409, {"code": "batch_refused", "what": "w", "why": "y", "next": "n", "detail": "y", "results": results})
+    with pytest.raises(BatchRefused) as err:
+        data.records.batch(WS, "orders", items, atomic=True)
+    assert err.value.results == results
+    assert srv.body() == {"items": items, "atomic": True}
+
+
+def test_every_batch_carries_a_key_of_its_own_and_its_retries_the_same(srv, monkeypatch):
+    """A store batch sent again without one would write again (M9251)."""
+    keys = _keyed(srv, monkeypatch, lambda c: c.records.batch(WS, "orders", []))
+    assert len(set(keys)) == 1 and keys[0] and len(keys) == 3
+    again = _keyed(srv, monkeypatch, lambda c: c.records.batch(WS, "orders", []))
+    assert again[-1] != keys[0]
+
+
 # -- errors -------------------------------------------------------------
 
 
@@ -325,6 +350,9 @@ def test_record_batch(data, srv):
         (409, "workspace_limit", WorkspaceLimit, LimitExceeded),
         (409, "test_workspace_full", TestWorkspaceFull, LimitExceeded),
         (413, "record_too_large", RecordTooLarge, LimitExceeded),
+        (413, "request_too_large", RequestTooLarge, LimitExceeded),
+        (409, "batch_refused", BatchRefused, FlowpyDiskError),
+        (409, "replacement_closed", ReplacementClosed, FlowpyDiskError),
         (409, "collection_mode_conflict", CollectionModeConflict, FlowpyDiskError),
         (409, "external_ref_taken", ExternalRefTaken, FlowpyDiskError),
         (409, "version_conflict", VersionConflict, FlowpyDiskError),
@@ -547,6 +575,67 @@ def test_files_upload_refused_put_raises_and_does_not_complete(data, srv, monkey
         data.files.upload(WS, b"abc", name="a.bin")
     assert err.value.status == 403
     assert all(not r.url.path.endswith("/complete") for r in srv.seen)
+
+
+def _replacing(srv, monkeypatch, **replacement):
+    """The replies to one replace call, and the PUTs it made."""
+    puts = []
+
+    def fake_put(url, *, content, headers, timeout):
+        puts.append((url, content if isinstance(content, bytes) else b"".join(content), headers))
+        return httpx.Response(200)
+
+    monkeypatch.setattr("flowpydisk.data_files.httpx.put", fake_put)
+    new = {"id": "rep-1", "size_bytes": 3, "created_at": "2026-12-28T00:00:00Z", **replacement}
+    ticket = {"file": FILE, "replacement": new, "upload_url": "https://r2.invalid/x?sig=1", "note": "n"}
+    srv.replies[:] = [httpx.Response(201, json=ticket), httpx.Response(200, json={"file": FILE, "replaced": True})]
+    return puts
+
+
+def test_files_replace_does_begin_put_complete(data, srv, monkeypatch):
+    puts = _replacing(srv, monkeypatch, content_type="text/plain")
+    assert data.files.replace(WS, FID, b"new", if_version=3, name="b.txt") == {"file": FILE, "replaced": True}
+    begin, done = srv.seen[-2:]
+    assert (begin.method, begin.url.path) == ("POST", f"{F}/{FID}/replace")
+    # Bytes say nothing of a type, so the file's own stays, and the reply names it.
+    assert json.loads(begin.content) == {"size_bytes": 3, "name": "b.txt", "if_version": 3}
+    assert (done.method, done.url.path) == ("POST", f"{F}/{FID}/replace/complete")
+    assert json.loads(done.content) == {"replacement_id": "rep-1"}
+    headers = {"Content-Type": "text/plain", "Content-Length": "3"}
+    assert puts == [("https://r2.invalid/x?sig=1", b"new", headers)], "and never the API key"
+
+
+def test_files_replace_from_a_path_sends_its_type_and_not_its_name(data, srv, monkeypatch, tmp_path):
+    """The reply leaves the type out when the scope does not show the file, so the PUT uses the one that was sent."""
+    src = tmp_path / "v2.pdf"
+    src.write_bytes(b"pdf")
+    puts = _replacing(srv, monkeypatch)
+    data.files.replace(WS, FID, src)
+    assert json.loads(srv.seen[-2].content) == {"size_bytes": 3, "content_type": "application/pdf"}
+    assert puts[0][1:] == (b"pdf", {"Content-Type": "application/pdf", "Content-Length": "3"})
+
+
+def test_files_replace_with_a_refused_put_completes_nothing(data, srv, monkeypatch):
+    _replacing(srv, monkeypatch)
+    monkeypatch.setattr("flowpydisk.data_files.httpx.put", lambda *a, **k: httpx.Response(403))
+    with pytest.raises(FlowpyDiskError):
+        data.files.replace(WS, FID, b"new")
+    assert srv.last.url.path == f"{F}/{FID}/replace"
+
+
+def test_browser_keys(data, srv):
+    base = f"/data/v1/workspaces/{WS}/browser-keys"
+    scope = {"boundary": ["account:42"], "visible_to": ["user:7"]}
+    srv.reply(201, {"id": "b-1", "key": "fdd_browser_x"})
+    made = data.browser_keys.create(WS, ["https://app.example.com"], scope=scope, expires_in=300)
+    assert made["key"] == "fdd_browser_x"
+    assert (srv.last.method, srv.last.url.path) == ("POST", base)
+    assert srv.body() == {"origins": ["https://app.example.com"], "scope": scope, "expires_in": 300}
+    data.browser_keys.create(WS, ["https://a.example"], whole_workspace=True)
+    assert srv.body() == {"origins": ["https://a.example"], "whole_workspace": True}
+    srv.reply(204)
+    assert data.browser_keys.delete(WS, "b-1") is None
+    assert (srv.last.method, srv.last.url.path) == ("DELETE", f"{base}/b-1")
 
 
 def test_files_upload_bytes_need_a_name(data):
@@ -992,6 +1081,18 @@ def test_a_fact_is_written(data, srv):
         "valid_from": "2026-01-02T00:00:00+00:00",
         "items": [ORDER],
     }
+
+
+def test_a_facts_date_precision(data, srv):
+    """M8498: sent when given, None clears it on an edit."""
+    data.memories.create(WS, "Acme", "Acme pays late.", valid_from="2026-01-01", date_precision="year")
+    assert _body(srv)["date_precision"] == "year"
+    data.memories.update(WS, "f-1", date_precision="month")
+    assert _body(srv) == {"date_precision": "month"}
+    data.memories.update(WS, "f-1", date_precision=None)
+    assert _body(srv) == {"date_precision": None}
+    data.memories.update(WS, "f-1", subject="s")
+    assert _body(srv) == {"subject": "s"}
 
 
 def test_links(data, srv):
