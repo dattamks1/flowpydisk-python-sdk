@@ -4,10 +4,20 @@ it waits, and that a saved write is never reported as a conflict with itself."""
 from __future__ import annotations
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
 import pytest
-from flowpydisk import ConnectionFailed, Data, EstimateOverBalance, FlowpyDisk, FlowpyDiskError, VersionConflict
+from flowpydisk import (
+    ConnectionFailed,
+    Data,
+    EstimateOverBalance,
+    FlowpyDisk,
+    FlowpyDiskError,
+    NotFound,
+    VersionConflict,
+)
 
 WS = "11111111-2222-3333-4444-555555555555"
 READ_TIMEOUT = httpx.ReadTimeout("slow")
@@ -177,3 +187,117 @@ def test_an_estimate_over_the_balance_carries_the_estimate():
     with pytest.raises(EstimateOverBalance) as err:
         _data(Server(httpx.Response(402, json=body))).workspaces.describe(WS, all=True)
     assert err.value.estimate == {"credits": "12.500"}
+
+
+# --- the last step of an upload -------------------------------------------------------------------------------------
+
+LOST = [httpx.Response(502), httpx.Response(504), httpx.Response(429), READ_TIMEOUT]
+
+
+@pytest.fixture
+def stored(monkeypatch):
+    monkeypatch.setattr("flowpydisk.data_files.httpx.put", lambda *a, **kw: httpx.Response(200))
+
+
+@pytest.mark.parametrize("lost", LOST)
+def test_an_upload_is_not_lost_with_the_answer_to_its_last_step(waits, stored, lost):
+    begun = _ok({"file": {"id": "f"}, "upload_url": "https://s.example/x"})
+    srv = Server(begun, lost, lost, _ok({"id": "f", "status": "ready"}))
+    assert _data(srv).files.upload(WS, b"a", name="a.txt")["status"] == "ready"
+    assert [r.url.path.rsplit("/", 1)[-1] for r in srv.seen] == ["files", "complete", "complete", "complete"]
+
+
+@pytest.mark.parametrize("lost", LOST)
+def test_a_replacement_is_not_lost_with_the_answer_to_its_last_step(waits, stored, lost):
+    begun = _ok({"file": {"id": "f"}, "replacement": {"id": "r"}, "upload_url": "https://s.example/x"})
+    srv = Server(begun, lost, _ok({"file": {"id": "f"}, "replaced": True}))
+    assert _data(srv).files.replace(WS, "f", b"a")["replaced"] is True
+    assert [json.loads(r.content) for r in srv.seen[1:]] == [{"replacement_id": "r"}] * 2
+
+
+def test_beginning_an_upload_is_still_sent_once(waits):
+    srv = Server(httpx.Response(502))
+    with pytest.raises(FlowpyDiskError):
+        _data(srv).files.upload(WS, b"a", name="a.txt")
+    assert len(srv.seen) == 1
+
+
+class _Storage(BaseHTTPRequestHandler):
+    def do_PUT(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *a):
+        """Quiet."""
+
+
+@pytest.mark.parametrize("after", [b"0123456789 and more", b"0"])
+def test_a_file_that_changes_while_it_is_sent_says_so(tmp_path, after):
+    src = tmp_path / "a.txt"
+    src.write_bytes(b"0123456789")
+    storage = HTTPServer(("127.0.0.1", 0), _Storage)
+    threading.Thread(target=storage.serve_forever, daemon=True).start()
+
+    def api(request):
+        src.write_bytes(after)
+        url = f"http://127.0.0.1:{storage.server_address[1]}/x?sig=secret"
+        return httpx.Response(201, json={"file": {"id": "f"}, "upload_url": url})
+
+    try:
+        with pytest.raises(FlowpyDiskError, match="changed while it was being uploaded") as err:
+            _data(api).files.upload(WS, src)
+    finally:
+        storage.shutdown()
+        storage.server_close()
+    assert err.value.code == "file_changed" and "secret" not in str(err.value)
+
+
+# --- a delete that was done -----------------------------------------------------------------------------------------
+
+GONE = httpx.Response(404, json={"code": "not_found"})
+
+
+@pytest.mark.parametrize("lost", [httpx.Response(502), httpx.Response(504)])
+def test_a_delete_that_was_done_but_answered_by_an_error_is_done(waits, lost):
+    srv = Server(lost, GONE)
+    assert _data(srv).memories.delete(WS, "m") is None and len(srv.seen) == 2
+
+
+def test_a_delete_of_what_is_not_there_is_still_not_found(waits):
+    for replies in ((GONE,), (httpx.Response(429), GONE)):  # a 429 did nothing
+        with pytest.raises(NotFound):
+            _data(Server(*replies)).memories.delete(WS, "m")
+
+
+def test_only_a_delete_reads_a_404_as_done(waits):
+    with pytest.raises(NotFound):
+        _data(Server(httpx.Response(502), GONE)).memories.get(WS, "m")
+
+
+# --- an id that would move the call to another address --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", ["", ".", ".."])
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda d, bad: d.records.delete(WS, "orders", bad),
+        lambda d, bad: d.records.get(WS, bad, "o-1"),
+        lambda d, bad: d.files.restore(WS, bad),
+        lambda d, bad: d.workspaces.delete(bad),
+    ],
+)
+def test_an_id_that_is_no_path_segment_is_refused_before_anything_is_sent(call, bad):
+    srv = Server(_ok())
+    with pytest.raises(ValueError, match="can't be used"):
+        call(_data(srv), bad)
+    assert srv.seen == []
+
+
+def test_an_id_with_dots_in_it_is_fine():
+    srv = Server(_ok())
+    _data(srv).records.get(WS, "orders", "...")
+    _data(srv).records.get(WS, "orders", "a..b/../c")
+    assert srv.seen[0].url.raw_path.endswith(b"/records/...")
+    assert srv.seen[1].url.raw_path.endswith(b"/records/a..b%2F..%2Fc")

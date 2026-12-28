@@ -37,6 +37,9 @@ PART_STATUS: list[int] = []
 #: Non-empty to make the stub answer with a RELATIVE presigned path, the way a
 #: dev backend does, instead of an absolute URL the way R2 does.
 RELATIVE: list[bool] = []
+#: Status to answer each request for a part's link, and each complete, with. Popped in order, 200 once empty.
+LINK_STATUS: list[int] = []
+COMPLETE_STATUS: list[int] = []
 STATE: dict = {}
 
 
@@ -81,26 +84,31 @@ class Handler(BaseHTTPRequestHandler):
         base = f"http://127.0.0.1:{self.server.server_address[1]}"
 
         if self.path.endswith("/storage/uploads"):
-            size = body["size_bytes"]
             started = {"file": {"id": "file-1", "name": body["name"]}, "reservation_id": "r1"}
-            if size > LIMITS["multipart_threshold_bytes"]:
+            if body.get("multipart"):  # opt in, as on the server: it never picks parts by itself
                 started |= {"upload_id": "u1", "part_size": LIMITS["part_size_bytes"]}
             else:
                 where = "/api/v1/storage/_dev/blob/abc" if RELATIVE else f"{base}/blob/single"
                 started |= {"upload": {"url": where, "object_key": "k"}}
             return self._send(201, started)
         if self.path.endswith("/content/upload"):
-            size = body["size_bytes"]
             started = {"file": {"id": "file-9"}, "reservation_id": "r2"}
-            if size > LIMITS["multipart_threshold_bytes"]:
-                started |= {"upload_id": "u2", "part_size": LIMITS["part_size_bytes"]}
+            if body.get("multipart"):
+                started |= {"upload_id": "u2", "part_size": LIMITS["part_size_bytes"], "object_key": "k"}
             else:
                 started |= {"upload": {"url": f"{base}/blob/replace", "object_key": "k"}}
             return self._send(201, started)
+        if "/content/" in self.path and body.get("object_key") != "k":
+            return self._send(400, {"code": "object_key_required"})
         if self.path.endswith("/parts"):
+            if LINK_STATUS and (status := LINK_STATUS.pop(0)) >= 400:
+                return self._send(status, {"code": "no_link"}, **({"Retry-After": "7"} if status == 429 else {}))
             n = body["part_number"]
-            return self._send(200, {"url": f"{base}/blob/part-{n}", "part_number": n})
+            return self._send(200, {"url": f"{base}/blob/part-{n}?link={len(SEEN)}", "part_number": n})
         if self.path.endswith("/complete"):
+            SEEN[-1]["key"] = self.headers.get("Idempotency-Key")
+            if COMPLETE_STATUS and (status := COMPLETE_STATUS.pop(0)) >= 400:
+                return self._send(status)
             STATE["completed_with"] = body
             return self._send(200, {"id": "file-1", "name": "done"})
         if self.path.endswith("/abort"):
@@ -119,6 +127,8 @@ def client():
     SEEN.clear()
     PART_STATUS.clear()
     RELATIVE.clear()
+    LINK_STATUS.clear()
+    COMPLETE_STATUS.clear()
     STATE.clear()
     with FlowpyDisk(api_key="fd_test", base_url=f"http://127.0.0.1:{httpd.server_address[1]}") as c:
         yield c
@@ -299,3 +309,90 @@ def test_replace_content_refuses_an_over_cap_file_before_reserving(client, tmp_p
     with pytest.raises(LimitExceeded):
         client.files.replace_content("file-9", a_file(tmp_path, 1001))
     assert not posts("/content/upload")
+
+
+def test_replace_content_of_a_small_file_names_its_attempt(client, tmp_path):
+    client.files.replace_content("file-9", a_file(tmp_path, 50))
+    assert STATE["completed_with"] == {"object_key": "k"}
+    assert not posts("/parts")
+
+
+# -- a bad connection ------------------------------------------------------
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    waited: list[float] = []
+    monkeypatch.setattr("flowpydisk.files.time.sleep", waited.append)
+    return waited
+
+
+@pytest.mark.parametrize("size", [50, 110])
+def test_a_lost_answer_to_the_last_step_does_not_lose_the_upload(client, tmp_path, waits, size):
+    COMPLETE_STATUS.extend([502, 504])
+    assert client.files.upload(a_file(tmp_path, size))["id"] == "file-1"
+    assert len(posts("/complete")) == 3 and not STATE.get("aborted")
+
+
+@pytest.mark.parametrize("size", [50, 110])
+def test_the_last_step_of_a_replacement_is_repeated_with_one_key(client, tmp_path, waits, size):
+    """A second run of it is not safe on the server, so each repeat names the first."""
+    COMPLETE_STATUS.extend([502])
+    client.files.replace_content("file-9", a_file(tmp_path, size))
+    first, second = posts("/complete")
+    assert first["key"] and first["key"] == second["key"] and first["body"] == second["body"]
+
+
+def test_a_refused_last_step_is_not_repeated(client, tmp_path, waits):
+    COMPLETE_STATUS.extend([409])
+    with pytest.raises(FlowpyDiskError):
+        client.files.upload(a_file(tmp_path, 50))
+    assert len(posts("/complete")) == 1 and STATE.get("aborted")
+
+
+@pytest.mark.parametrize(("status", "waited"), [(500, 0.5), (503, 0.5), (429, 7.0)])
+def test_a_refused_part_link_is_asked_for_again(client, tmp_path, waits, status, waited):
+    LINK_STATUS.extend([200, 200, status])
+    src = a_file(tmp_path, 110)
+    client.files.upload(src)
+    assert b"".join(s["body"] for s in SEEN if s["method"] == "PUT") == src.read_bytes()
+    assert [p["body"]["part_number"] for p in posts("/parts")] == [1, 2, 3, 3, 4, 5, 6]
+    assert waits == [waited] and not STATE.get("aborted")
+
+
+def test_a_part_link_that_is_never_given_ends_the_upload_with_what_the_server_said(client, tmp_path, waits):
+    LINK_STATUS.extend([503, 503, 503])
+    with pytest.raises(FlowpyDiskError) as caught:
+        client.files.upload(a_file(tmp_path, 110))
+    assert (caught.value.status, caught.value.code) == (503, "no_link")
+    assert len(posts("/parts")) == 3 and STATE.get("aborted") is True
+
+
+def test_a_part_link_refused_for_good_is_asked_for_once(client, tmp_path, waits):
+    LINK_STATUS.extend([402])
+    with pytest.raises(LimitExceeded):
+        client.files.upload(a_file(tmp_path, 110))
+    assert len(posts("/parts")) == 1 and waits == []
+
+
+def test_a_part_whose_link_expired_gets_a_new_one(client, tmp_path, waits):
+    PART_STATUS.extend([403, 403])
+    client.files.upload(a_file(tmp_path, 110))
+    links = [s["path"] for s in SEEN if s["method"] == "PUT" and "/part-1?" in s["path"]]
+    assert len(links) == len(set(links)) == 3
+    assert waits == [0.5, 1.0]
+
+
+def test_a_file_that_grows_while_it_is_sent_says_so(client, tmp_path, monkeypatch):
+    src = a_file(tmp_path, 50)
+    single_put = client.files._single_put
+
+    def grown(upload, fh, size):
+        with src.open("ab") as more:
+            more.write(b"more")
+        return single_put(upload, fh, size)
+
+    monkeypatch.setattr(client.files, "_single_put", grown)
+    with pytest.raises(FlowpyDiskError, match="changed while it was being uploaded") as caught:
+        client.files.upload(src)
+    assert caught.value.code == "file_changed" and STATE.get("aborted") is True

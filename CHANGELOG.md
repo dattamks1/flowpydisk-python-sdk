@@ -7,6 +7,31 @@ release may break the API. Each new release raises the last number: 0.3.1, 0.3.2
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-28
+
+Fixes for lists, large uploads and lost answers. Nothing in 0.3.0 is removed.
+
+### Added
+
+- `data.jobs.iter`, `data.webhooks.iter_deliveries`, and `deleted=` on `data.workspaces.iter`.
+
+### Fixed
+
+- `paginate` reads every page of a list that gives fewer rows than asked for, follows a list that pages by cursor, and ends on a list that has no pages. Before, it could stop after the first page or never end.
+- `files.upload` sends a large file in parts, as it always said. It used to read the whole file into memory and send it in one request. A part that fails gets a new link and up to three tries, with a wait between them.
+- `files.replace_content` works. Every call used to be refused with `object_key_required`.
+- The last step of an upload and of a replacement is sent again after a 429, a 5xx or a dropped connection, in both clients. Before, one lost answer failed an upload whose bytes had all arrived.
+- A delete that was done but answered 5xx no longer raises `NotFound` when the retry finds nothing. A delete of something that was never there still does.
+- An id of `.`, `..` or nothing raises `ValueError`. It used to reach another address.
+- `data.memories.iter` takes `cursor=`, as the other lists do.
+- A file that changes while it is being sent raises `FlowpyDiskError` with the code `file_changed`, not an error of the transport.
+
+### Changed on the server
+
+- `version=` on `data.records.put` and `data.records.delete` in a store collection is refused with a 400 (use `if_version=`). It used to be ignored, so the call overwrote or deleted a newer record.
+- A record whose new text is not read for facts loses the facts read from its old text. Those you edited stay, also when a file is replaced while facts are off.
+- For raw requests, a search filter sent beside `query` (`tags`, `kinds` and the rest) or under a misspelt name is refused with a 400. It used to be ignored. This client already sends them inside `filter`.
+
 ## [0.3.0] - 2026-12-28
 
 Replace a file and keep its id, write many records in one call, and make short-lived keys for a web page. Nothing in 0.2.0 is removed.

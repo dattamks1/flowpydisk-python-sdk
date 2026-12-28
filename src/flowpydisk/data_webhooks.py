@@ -10,7 +10,8 @@ An owner or an admin makes and changes a webhook, signed in to the Data console:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
 
 from ._paths import seg
 
@@ -45,3 +46,13 @@ class DataWebhooks:
         params = {k: v for k, v in given if v is not None}
         path = f"workspaces/{seg(workspace_id)}/webhooks/{seg(webhook_id)}/deliveries"
         return self._c.request("GET", path, params=params)
+
+    def iter_deliveries(self, workspace_id: str, webhook_id: str, **filters: Any) -> Iterator[dict]:
+        """Everything sent in the last 30 days, following ``next_cursor``. ``filters`` are those of `deliveries`."""
+        cursor: str | None = filters.pop("cursor", None)
+        while True:
+            page = self.deliveries(workspace_id, webhook_id, cursor=cursor, **filters)
+            yield from page.get("results", [])
+            cursor = page.get("next_cursor")
+            if not cursor:
+                return

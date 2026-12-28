@@ -46,7 +46,9 @@ class DataBrowserKeys:
         3600 seconds, 900 when left out, and never longer than your API key lives.
 
         The origin stops other websites, not a script with a stolen key. So keep it short, and make browser keys with an API
-        key of their own that has a daily credit limit: what they cost counts for that key."""
+        key of their own that has a daily credit limit: what they cost counts for that key.
+
+        One API key may have 10,000 live. One more raises ``Throttled`` with the code ``browser_key_limit``."""
         body: dict[str, Any] = {"origins": origins}
         given = (("scope", scope), ("whole_workspace", whole_workspace), ("expires_in", expires_in))
         body |= {k: v for k, v in given if v is not None}
