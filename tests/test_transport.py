@@ -109,6 +109,21 @@ def test_a_key_becomes_a_bearer_header_and_the_path_is_versioned(client):
     assert "Workspace-Id" not in SEEN[0]["headers"]
 
 
+def test_an_approved_delete_carries_its_approval(client):
+    """A key that asks first sends the person's yes with the call."""
+    queue(403, {"detail": "purge_file needs the approval of the person", "code": "approval_required"})
+    with pytest.raises(AuthError) as refused:
+        client.storage.purge_files("f1")
+    assert refused.value.code == "approval_required"
+    assert "Approval-Id" not in SEEN[0]["headers"]
+
+    RESPONSES.clear()
+    queue(204)
+    client.storage.purge_files("f1", approval_id="ap-1")
+    assert SEEN[1]["path"] == "/api/v1/storage/files/f1/purge"
+    assert SEEN[1]["headers"]["Approval-Id"] == "ap-1"
+
+
 def test_there_is_no_workspace_argument(server):
     """M3762: `workspace=` sent a header the server ignores for every API key,
     so a caller believed they acted in a workspace and acted in the key's own

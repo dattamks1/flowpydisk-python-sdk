@@ -1,6 +1,6 @@
 """Generated from the FlowpyDisk OpenAPI spec. DO NOT EDIT.
 
-818 operations across 37 namespaces.
+821 operations across 37 namespaces.
 
 The generator lives in the FlowpyDisk source repo, and a test there fails
 if this file and the spec disagree. Changes here are made by regenerating,
@@ -127,7 +127,7 @@ class ActivityOps(_Namespace):
 
 
 class AuthOps(_Namespace):
-    """48 operations."""
+    """49 operations."""
 
     def list_challenge(self, **params: Any) -> Any:
         """How to sign in to THIS deployment
@@ -292,6 +292,15 @@ class AuthOps(_Namespace):
         """
         return self._c.request(
             "POST", "auth/provision", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
+        )
+
+    def create_region_session(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
+        """Turn a pass into a session of this region
+
+        ``POST /auth/region-session``
+        """
+        return self._c.request(
+            "POST", "auth/region-session", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
         )
 
     def create_register(self, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
@@ -963,7 +972,13 @@ class BookingOps(_Namespace):
         )
 
     def purge_booking_pages(
-        self, page_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        page_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Delete a trashed booking page permanently
 
@@ -973,7 +988,7 @@ class BookingOps(_Namespace):
             "POST",
             f"booking-pages/{page_id}/purge",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -1213,7 +1228,13 @@ class CalendarOps(_Namespace):
         )
 
     def purge_events(
-        self, event_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        event_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Delete a trashed event permanently
 
@@ -1223,7 +1244,7 @@ class CalendarOps(_Namespace):
             "POST",
             f"calendar/events/{event_id}/purge",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -1713,14 +1734,24 @@ class CanvasOps(_Namespace):
         )
 
     def purge_canvas(
-        self, canvas_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        canvas_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Permanently delete a board that is in Trash
 
         ``POST /canvas/{canvas_id}/purge``
         """
         return self._c.request(
-            "POST", f"canvas/{canvas_id}/purge", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
+            "POST",
+            f"canvas/{canvas_id}/purge",
+            json=json,
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
     def section_members_canvas(
@@ -1921,13 +1952,18 @@ class CollabOps(_Namespace):
         """
         return self._c.request("GET", "collab/conversations/trash", params=params)
 
-    def delete_conversations(self, conv_id: str, *, idempotency_key: str | None = None, **params: Any) -> Any:
+    def delete_conversations(
+        self, conv_id: str, *, approval_id: str | None = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
         """Delete a channel or group chat
 
         ``DELETE /collab/conversations/{conv_id}``
         """
         return self._c.request(
-            "DELETE", f"collab/conversations/{conv_id}", headers={"Idempotency-Key": idempotency_key}, params=params
+            "DELETE",
+            f"collab/conversations/{conv_id}",
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
     def get_conversations(self, conv_id: str, **params: Any) -> Any:
@@ -2458,13 +2494,18 @@ class CollabOps(_Namespace):
         """
         return self._c.request("GET", "collab/held-files", params=params)
 
-    def delete_held_files(self, file_id: str, *, idempotency_key: str | None = None, **params: Any) -> Any:
+    def delete_held_files(
+        self, file_id: str, *, approval_id: str | None = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
         """Delete a held chat file for good
 
         ``DELETE /collab/held-files/{file_id}``
         """
         return self._c.request(
-            "DELETE", f"collab/held-files/{file_id}", headers={"Idempotency-Key": idempotency_key}, params=params
+            "DELETE",
+            f"collab/held-files/{file_id}",
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
     def give_held_files(
@@ -3815,13 +3856,25 @@ class FormsOps(_Namespace):
             "POST", f"forms/{form_id}/duplicate", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
         )
 
-    def purge_forms(self, form_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
+    def purge_forms(
+        self,
+        form_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
+    ) -> Any:
         """Delete a trashed form permanently
 
         ``POST /forms/{form_id}/purge``
         """
         return self._c.request(
-            "POST", f"forms/{form_id}/purge", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
+            "POST",
+            f"forms/{form_id}/purge",
+            json=json,
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
     def get_questions_forms(self, form_id: str, **params: Any) -> Any:
@@ -4109,7 +4162,7 @@ class InsightsOps(_Namespace):
 
 
 class KnowledgeOps(_Namespace):
-    """8 operations."""
+    """9 operations."""
 
     def list_index(self, **params: Any) -> Any:
         """The index state of everything you own
@@ -4162,6 +4215,13 @@ class KnowledgeOps(_Namespace):
             headers={"Idempotency-Key": idempotency_key},
             params=params,
         )
+
+    def get_text_index(self, entity_type: str, entity_id: str, **params: Any) -> Any:
+        """The words read from one item, or its passages in order
+
+        ``GET /knowledge/index/{entity_type}/{entity_id}/text``
+        """
+        return self._c.request("GET", f"knowledge/index/{entity_type}/{entity_id}/text", params=params)
 
     def list_search(self, **params: Any) -> Any:
         """Search everything, by name, description and tag
@@ -4900,7 +4960,7 @@ class MarketOps(_Namespace):
         return self._c.request("GET", f"market/templates/{template_id}/preview", params=params)
 
     def get_images(self, template_id: str, key: str, **params: Any) -> Any:
-        """One of a built-in template's own pictures, as a JPEG
+        """One of a template's own pictures, as a JPEG
 
         ``GET /market/templates/{template_id}/preview/images/{key}``
         """
@@ -5395,7 +5455,13 @@ class ProjectsOps(_Namespace):
         )
 
     def delete_comments(
-        self, task_id: str, comment_id: str, *, idempotency_key: str | None = None, **params: Any
+        self,
+        task_id: str,
+        comment_id: str,
+        *,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Move a comment to Trash
 
@@ -5404,7 +5470,7 @@ class ProjectsOps(_Namespace):
         return self._c.request(
             "DELETE",
             f"projects/tasks/{task_id}/comments/{comment_id}/",
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -5439,13 +5505,18 @@ class ProjectsOps(_Namespace):
             "POST", "projects/templates/", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
         )
 
-    def delete_templates(self, template_id: str, *, idempotency_key: str | None = None, **params: Any) -> Any:
+    def delete_templates(
+        self, template_id: str, *, approval_id: str | None = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
         """Delete a project template for good
 
         ``DELETE /projects/templates/{template_id}/``
         """
         return self._c.request(
-            "DELETE", f"projects/templates/{template_id}/", headers={"Idempotency-Key": idempotency_key}, params=params
+            "DELETE",
+            f"projects/templates/{template_id}/",
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
     def get_templates(self, template_id: str, **params: Any) -> Any:
@@ -5637,7 +5708,13 @@ class ProjectsOps(_Namespace):
         )
 
     def delete_milestones(
-        self, project_id: str, milestone_id: str, *, idempotency_key: str | None = None, **params: Any
+        self,
+        project_id: str,
+        milestone_id: str,
+        *,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Delete a milestone for good
 
@@ -5646,7 +5723,7 @@ class ProjectsOps(_Namespace):
         return self._c.request(
             "DELETE",
             f"projects/{project_id}/milestones/{milestone_id}/",
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -6083,7 +6160,13 @@ class PublishingOps(_Namespace):
         return self._c.request("GET", f"canvas/{canvas_id}/publish", params=params)
 
     def publish_canvas(
-        self, canvas_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        canvas_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Publish or unpublish a board
 
@@ -6093,7 +6176,7 @@ class PublishingOps(_Namespace):
             "POST",
             f"canvas/{canvas_id}/publish",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -6104,13 +6187,18 @@ class PublishingOps(_Namespace):
         """
         return self._c.request("GET", "publishing/sites", params=params)
 
-    def delete_sites(self, site_id: str, *, idempotency_key: str | None = None, **params: Any) -> Any:
+    def delete_sites(
+        self, site_id: str, *, approval_id: str | None = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
         """Take a whole site down
 
         ``DELETE /publishing/sites/{site_id}``
         """
         return self._c.request(
-            "DELETE", f"publishing/sites/{site_id}", headers={"Idempotency-Key": idempotency_key}, params=params
+            "DELETE",
+            f"publishing/sites/{site_id}",
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
     def update_sites(
@@ -6157,7 +6245,13 @@ class PublishingOps(_Namespace):
         return self._c.request("GET", f"storage/files/{file_id}/publish", params=params)
 
     def publish_files(
-        self, file_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Publish or unpublish a note
 
@@ -6167,7 +6261,7 @@ class PublishingOps(_Namespace):
             "POST",
             f"storage/files/{file_id}/publish",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -6179,7 +6273,13 @@ class PublishingOps(_Namespace):
         return self._c.request("GET", f"storage/folders/{folder_id}/publish", params=params)
 
     def publish_folders(
-        self, folder_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        folder_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Publish a folder as a public gallery
 
@@ -6189,7 +6289,7 @@ class PublishingOps(_Namespace):
             "POST",
             f"storage/folders/{folder_id}/publish",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -6201,14 +6301,24 @@ class PublishingOps(_Namespace):
         return self._c.request("GET", f"tables/{table_id}/publish", params=params)
 
     def publish_tables(
-        self, table_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        table_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Publish or unpublish a table
 
         ``POST /tables/{table_id}/publish``
         """
         return self._c.request(
-            "POST", f"tables/{table_id}/publish", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
+            "POST",
+            f"tables/{table_id}/publish",
+            json=json,
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
 
@@ -6267,13 +6377,18 @@ class RagOps(_Namespace):
             "POST", "rag/chat/sessions", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
         )
 
-    def delete_sessions(self, session_id: str, *, idempotency_key: str | None = None, **params: Any) -> Any:
+    def delete_sessions(
+        self, session_id: str, *, approval_id: str | None = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
         """Delete a session
 
         ``DELETE /rag/chat/sessions/{session_id}``
         """
         return self._c.request(
-            "DELETE", f"rag/chat/sessions/{session_id}", headers={"Idempotency-Key": idempotency_key}, params=params
+            "DELETE",
+            f"rag/chat/sessions/{session_id}",
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
     def get_sessions(self, session_id: str, **params: Any) -> Any:
@@ -6320,7 +6435,15 @@ class RagOps(_Namespace):
         """
         return self._c.request("GET", f"rag/chat/sessions/{session_id}/files", params=params)
 
-    def delete_files(self, session_id: str, draft_id: str, *, idempotency_key: str | None = None, **params: Any) -> Any:
+    def delete_files(
+        self,
+        session_id: str,
+        draft_id: str,
+        *,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
+    ) -> Any:
         """Discard a file Flowpy made, before it was saved
 
         ``DELETE /rag/chat/sessions/{session_id}/files/{draft_id}``
@@ -6328,7 +6451,7 @@ class RagOps(_Namespace):
         return self._c.request(
             "DELETE",
             f"rag/chat/sessions/{session_id}/files/{draft_id}",
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -6561,13 +6684,18 @@ class RagOps(_Namespace):
             "POST", "rag/flowpy/meeting-prep", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
         )
 
-    def delete_memories(self, *, idempotency_key: str | None = None, **params: Any) -> Any:
+    def delete_memories(
+        self, *, approval_id: str | None = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
         """Delete all my memories here, or everywhere
 
         ``DELETE /rag/flowpy/memories``
         """
         return self._c.request(
-            "DELETE", "rag/flowpy/memories", headers={"Idempotency-Key": idempotency_key}, params=params
+            "DELETE",
+            "rag/flowpy/memories",
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
     def list_memories(self, **params: Any) -> Any:
@@ -6577,13 +6705,18 @@ class RagOps(_Namespace):
         """
         return self._c.request("GET", "rag/flowpy/memories", params=params)
 
-    def delete_flowpy_memories(self, memory_id: str, *, idempotency_key: str | None = None, **params: Any) -> Any:
+    def delete_flowpy_memories(
+        self, memory_id: str, *, approval_id: str | None = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
         """Delete one memory
 
         ``DELETE /rag/flowpy/memories/{memory_id}``
         """
         return self._c.request(
-            "DELETE", f"rag/flowpy/memories/{memory_id}", headers={"Idempotency-Key": idempotency_key}, params=params
+            "DELETE",
+            f"rag/flowpy/memories/{memory_id}",
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
     def list_memory(self, **params: Any) -> Any:
@@ -7292,7 +7425,13 @@ class StorageOps(_Namespace):
         )
 
     def discoverable_files(
-        self, file_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Toggle discoverability / mature flag (owner only)
 
@@ -7302,7 +7441,7 @@ class StorageOps(_Namespace):
             "POST",
             f"storage/files/{file_id}/discoverable",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -7466,7 +7605,13 @@ class StorageOps(_Namespace):
         )
 
     def public_image_files(
-        self, file_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Turn on a file's public image link (a logo in a mail signature)
 
@@ -7476,11 +7621,19 @@ class StorageOps(_Namespace):
             "POST",
             f"storage/files/{file_id}/public-image",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
-    def purge_files(self, file_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
+    def purge_files(
+        self,
+        file_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
+    ) -> Any:
         """Permanently delete a trashed file (releases quota + ref_count)
 
         ``POST /storage/files/{file_id}/purge``
@@ -7489,7 +7642,7 @@ class StorageOps(_Namespace):
             "POST",
             f"storage/files/{file_id}/purge",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -7588,7 +7741,14 @@ class StorageOps(_Namespace):
         return self._c.request("GET", f"storage/files/{file_id}/versions/{version_id}", params=params)
 
     def restore_versions(
-        self, file_id: str, version_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file_id: str,
+        version_id: str,
+        *,
+        json: Any = None,
+        if_match: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Put an old version back
 
@@ -7598,7 +7758,7 @@ class StorageOps(_Namespace):
             "POST",
             f"storage/files/{file_id}/versions/{version_id}/restore",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"If-Match": if_match, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -7669,7 +7829,13 @@ class StorageOps(_Namespace):
         return self._c.request("GET", f"storage/folders/{folder_id}/download", params=params)
 
     def purge_folders(
-        self, folder_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        folder_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Permanently delete a trashed folder (and its whole subtree)
 
@@ -7679,7 +7845,7 @@ class StorageOps(_Namespace):
             "POST",
             f"storage/folders/{folder_id}/purge",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -7737,7 +7903,7 @@ class StorageOps(_Namespace):
         return self._c.request("GET", "storage/recent", params=params)
 
     def list_search(self, **params: Any) -> Any:
-        """Search own + discoverable (non-mature) files
+        """Search the files of your space
 
         ``GET /storage/search``
         """
@@ -7759,13 +7925,18 @@ class StorageOps(_Namespace):
             "POST", "storage/templates", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
         )
 
-    def delete_templates(self, template_id: str, *, idempotency_key: str | None = None, **params: Any) -> Any:
+    def delete_templates(
+        self, template_id: str, *, approval_id: str | None = None, idempotency_key: str | None = None, **params: Any
+    ) -> Any:
         """Delete a template
 
         ``DELETE /storage/templates/{template_id}``
         """
         return self._c.request(
-            "DELETE", f"storage/templates/{template_id}", headers={"Idempotency-Key": idempotency_key}, params=params
+            "DELETE",
+            f"storage/templates/{template_id}",
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
     def update_templates(
@@ -7799,7 +7970,13 @@ class StorageOps(_Namespace):
         )
 
     def publish_templates(
-        self, template_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        template_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Who may see this template
 
@@ -7809,7 +7986,7 @@ class StorageOps(_Namespace):
             "POST",
             f"storage/templates/{template_id}/publish",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -7871,7 +8048,7 @@ class SyncOps(_Namespace):
 
 
 class TablesOps(_Namespace):
-    """41 operations."""
+    """42 operations."""
 
     def list_tables(self, **params: Any) -> Any:
         """List tables
@@ -8017,6 +8194,13 @@ class TablesOps(_Namespace):
             headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
             params=params,
         )
+
+    def get_rows(self, row_id: str, **params: Any) -> Any:
+        """Read a row
+
+        ``GET /tables/rows/{row_id}``
+        """
+        return self._c.request("GET", f"tables/rows/{row_id}", params=params)
 
     def update_rows(self, row_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
         """Edit a row
@@ -8206,14 +8390,24 @@ class TablesOps(_Namespace):
         )
 
     def purge_tables(
-        self, table_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        table_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Permanently delete a table that is in Trash
 
         ``POST /tables/{table_id}/purge``
         """
         return self._c.request(
-            "POST", f"tables/{table_id}/purge", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
+            "POST",
+            f"tables/{table_id}/purge",
+            json=json,
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
     def get_query_tables(self, table_id: str, **params: Any) -> Any:
@@ -8497,13 +8691,25 @@ class TasksOps(_Namespace):
             params=params,
         )
 
-    def purge_tasks(self, task_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any) -> Any:
+    def purge_tasks(
+        self,
+        task_id: str,
+        *,
+        json: Any = None,
+        approval_id: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
+    ) -> Any:
         """Delete a trashed task permanently
 
         ``POST /tasks/{task_id}/purge``
         """
         return self._c.request(
-            "POST", f"tasks/{task_id}/purge", json=json, headers={"Idempotency-Key": idempotency_key}, params=params
+            "POST",
+            f"tasks/{task_id}/purge",
+            json=json,
+            headers={"Approval-Id": approval_id, "Idempotency-Key": idempotency_key},
+            params=params,
         )
 
 
@@ -8511,7 +8717,13 @@ class UploadOps(_Namespace):
     """11 operations."""
 
     def complete_content(
-        self, file_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file_id: str,
+        *,
+        json: Any = None,
+        if_match: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Replace an existing file's content (step 2) - commit the staged bytes
 
@@ -8521,7 +8733,7 @@ class UploadOps(_Namespace):
             "POST",
             f"storage/files/{file_id}/content/complete",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"If-Match": if_match, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -8541,7 +8753,13 @@ class UploadOps(_Namespace):
         )
 
     def upload_content(
-        self, file_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file_id: str,
+        *,
+        json: Any = None,
+        if_match: str | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> Any:
         """Replace an existing file's content (step 1) - reserve + presigned target
 
@@ -8551,7 +8769,7 @@ class UploadOps(_Namespace):
             "POST",
             f"storage/files/{file_id}/content/upload",
             json=json,
-            headers={"Idempotency-Key": idempotency_key},
+            headers={"If-Match": if_match, "Idempotency-Key": idempotency_key},
             params=params,
         )
 
@@ -8984,7 +9202,7 @@ class WorkspacesOps(_Namespace):
     def update_manage_workspaces(
         self, workspace_id: str, *, json: Any = None, idempotency_key: str | None = None, **params: Any
     ) -> Any:
-        """Change the workspace's AI, indexing, caps and chat file rule
+        """Change the workspace's AI, indexing, external sharing, caps and chat file rule
 
         ``PATCH /workspaces/{workspace_id}/manage``
         """

@@ -39,4 +39,5 @@ def verify_webhook(secret: str, header: str, body: bytes, *, tolerance: int = 30
     if isinstance(body, str):
         body = body.encode()
     expected = hmac.new(secret.encode(), f"{t}.".encode() + body, hashlib.sha256).hexdigest()
-    return any(hmac.compare_digest(expected, v) for v in parts.get("v1", []))
+    # As bytes: `compare_digest` raises on text that is not ASCII, and the header is whatever a caller sent.
+    return any(hmac.compare_digest(expected.encode(), v.encode("utf-8", "replace")) for v in parts.get("v1", []))

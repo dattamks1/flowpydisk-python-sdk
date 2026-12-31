@@ -44,6 +44,7 @@ from ._errors import (
     Throttled,
     VersionConflict,
     WorkspaceLimit,
+    WrongRegion,
 )
 from ._version import __version__
 from .data import DEFAULT_DATA_BASE_URL, Data
@@ -86,6 +87,7 @@ __all__ = [
     "Throttled",
     "VersionConflict",
     "WorkspaceLimit",
+    "WrongRegion",
     "__version__",
     "sign_inbound_webhook",
     "verify_webhook",

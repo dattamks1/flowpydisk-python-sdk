@@ -7,6 +7,28 @@ release may break the API. Each new release raises the last number: 0.3.1, 0.3.2
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-31
+
+A key of the US or the EU finds its own address, and a file can be replaced only if nobody changed it. Nothing in 0.3.1 is removed.
+
+### Added
+
+- With no `base_url`, `FlowpyDisk(key)` and `Data(key)` call the region the key is from: `https://app.flowpydisk.com/us` for a key such as `fd_us_...` or `fdd_us_...`, and `/eu` for the EU. A key with no mark is from India and works as before. A `base_url` that you pass is used as it is. In the rare case that an older key of India happens to begin with `fd_us_` or `fd_eu_` (`fdd_us_`, `fdd_eu_`), pass `base_url` yourself.
+- The error `WrongRegion`, for a 421 `wrong_region`: the workspace or key belongs to another region than the one that answered. The message names the address to use.
+- `if_match=` on `files.replace_content`, `storage.restore_versions`, `upload.upload_content` and `upload.complete_content`. Give the `content_etag` you last read: a file changed since then is refused with a 412 and left as it is.
+- `approval_id=` on permanent deletes, publishing and some other deletes, for an API key that is set to ask before deleting or sending.
+- `knowledge.get_text_index` gives the words read from a file or another item, whole or in passages.
+- `tables.get_rows` reads one row.
+
+### Fixed
+
+- `verify_webhook` returns `False` for a signature with characters outside ASCII. It used to raise `TypeError`.
+
+### Changed on the server
+
+- A replaced file's answer carries `edit_check` when the call did not check for a newer version. Its `replaced` names the version you wrote over.
+- Saving a fact that is there already gives that fact back with `already_saved`, not a second one.
+
 ## [0.3.1] - 2026-12-28
 
 Fixes for lists, large uploads and lost answers. Nothing in 0.3.0 is removed.
