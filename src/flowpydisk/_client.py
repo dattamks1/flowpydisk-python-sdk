@@ -9,6 +9,7 @@ which is why this file can be finished before the generator is chosen.
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Iterator
 from typing import Any, Self
@@ -35,6 +36,9 @@ from .index import Index
 
 DEFAULT_BASE_URL = "https://app.flowpydisk.com"
 
+#: A key of the US or the EU has its region right after its kind. One of India has none.
+_KEY_REGION = re.compile(r"(?:fdd_browser_|fdd_test_|fdd_|fd_)(us|eu)_")
+
 #: Verbs that may be retried without a key. A retried POST is a duplicate row,
 #: because "the connection dropped" and "it was created and the response was
 #: lost" are indistinguishable from here. DELETE is in because deleting twice
@@ -58,6 +62,12 @@ MARKERS = ("cursor", "before", "after")
 
 DEFAULT_RETRIES = 2
 DEFAULT_TIMEOUT = 30.0
+
+
+def address_for(api_key: str, default: str) -> str:
+    """``default``, one of our addresses, in the region ``api_key`` says it is from."""
+    region = _KEY_REGION.match(api_key or "")
+    return default.replace(DEFAULT_BASE_URL, f"{DEFAULT_BASE_URL}/{region[1]}", 1) if region else default
 
 
 class _HttpClient:
@@ -328,6 +338,9 @@ class FlowpyDisk(_HttpClient):
     space acts there, a key made in a workspace acts in that workspace. To act
     in a workspace, mint a key in that workspace (Settings > API keys & webhooks).
 
+    With no ``base_url`` it calls the region the key is from, which the key
+    says (``fd_us_...``, ``fd_eu_...``, or no mark for India).
+
     There is no ``workspace`` argument (removed 2026-11-10, M3762). It sent a
     ``Workspace-Id`` header, and the server ignores that header for every API
     key, so a caller who passed it was told they acted in a workspace while
@@ -345,11 +358,13 @@ class FlowpyDisk(_HttpClient):
         self,
         api_key: str,
         *,
-        base_url: str = DEFAULT_BASE_URL,
+        base_url: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         retries: int = DEFAULT_RETRIES,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
+        if base_url is None:
+            base_url = address_for(api_key, DEFAULT_BASE_URL)
         super().__init__(api_key, base_url=base_url, timeout=timeout, retries=retries, transport=transport)
         # One attribute per tag in the spec: client.storage, client.tables, …
         # Built from the generated map rather than written out, so a new tag

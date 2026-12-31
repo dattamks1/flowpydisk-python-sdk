@@ -136,7 +136,9 @@ class Files:
                 self._abort_quietly(file_id)
                 raise
 
-    def replace_content(self, file_id: str, path: str | os.PathLike[str], **extra: Any) -> dict[str, Any]:
+    def replace_content(
+        self, file_id: str, path: str | os.PathLike[str], *, if_match: str | None = None, **extra: Any
+    ) -> dict[str, Any]:
         """Replace an existing file's bytes, keeping its id and its history.
 
         The same three-or-more-call shape as `upload`, against a different set
@@ -149,13 +151,22 @@ class Files:
         `file_id=` argument. They read as one operation and they are not: one
         creates a file and the other creates a VERSION of a file that already
         exists, which is the difference between an accident and an edit.
+
+        `if_match` is the `content_etag` you last read: the file changed since
+        is a 412 `precondition_failed` and nothing is written. Without it the
+        last write wins, and the answer carries `edit_check`, whose `replaced`
+        names the version this one replaced.
         """
         src = Path(path)
         size = src.stat().st_size
         self._refuse_over_cap(src, size)
 
+        # Asked at both ends: the first refuses before any byte moves, the last is the write itself.
+        check = {"If-Match": f'"{if_match}"'} if if_match else {}
         started = self._c.post(
-            f"storage/files/{file_id}/content/upload", json={"size_bytes": size, **self._in_parts(size), **extra}
+            f"storage/files/{file_id}/content/upload",
+            json={"size_bytes": size, **self._in_parts(size), **extra},
+            headers=check,
         )
         # Which attempt this is: every later step names it.
         attempt = {"object_key": (started if started.get("upload_id") else started["upload"])["object_key"]}
@@ -172,7 +183,9 @@ class Files:
                 self._single_put(started["upload"], fh, size)
             # Not safe to run twice, unlike `upload`'s: a second run finds the staged bytes already moved. With a key
             # the server runs it once and gives its first answer again.
-            return self._c.post(f"storage/files/{file_id}/content/complete", json=body, headers=one_write())
+            return self._c.post(
+                f"storage/files/{file_id}/content/complete", json=body, headers={**one_write(), **check}
+            )
 
     def _in_parts(self, size: int) -> dict[str, bool]:
         """Asks for a resumable upload above the advertised threshold. A server that cannot do one answers with a single

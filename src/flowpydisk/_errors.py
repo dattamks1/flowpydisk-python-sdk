@@ -109,6 +109,12 @@ class NotFound(FlowpyDiskError):
     """
 
 
+class WrongRegion(FlowpyDiskError):
+    """421 `wrong_region`: the workspace or key belongs to a region other than the one that answered. It never says whether
+    the thing exists. With no ``base_url`` a client calls its key's own region, so this means that another one was set, or
+    that the key moved to another region with its account. The message names the address to use."""
+
+
 class InvalidRequest(FlowpyDiskError):
     """400 and 422. The call itself was wrong - a bad filter, an unknown kind."""
 
@@ -139,6 +145,7 @@ BY_STATUS: dict[int, type[FlowpyDiskError]] = {
     403: AuthError,
     404: NotFound,
     413: LimitExceeded,
+    421: WrongRegion,
     422: InvalidRequest,
     429: Throttled,
 }
@@ -348,4 +355,5 @@ __all__ = [
     "Throttled",
     "VersionConflict",
     "WorkspaceLimit",
+    "WrongRegion",
 ]

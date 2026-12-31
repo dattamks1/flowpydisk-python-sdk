@@ -49,6 +49,13 @@ Make one client and use it for everything: the examples below all use this one.
 Call `client.close()` when your program is done, or open it with
 `with FlowpyDisk(...) as client:`, which closes it at the end of the block.
 
+### Regions
+
+An account lives in India, the US or the EU, and its keys say which: `fd_us_...` and `fd_eu_...`, or no mark for India.
+The client calls the key's own region, so you need no `base_url`. If you pass one, it is used as it is. A call to the
+wrong region raises `WrongRegion`, and its message names the address to use. An account that moves keeps its keys, so
+set `base_url` to the new address then.
+
 ### What a key can reach
 
 - A key acts as the person who made it, and never does more than they can.
@@ -71,7 +78,8 @@ client.storage.list_files(scope="all")
 for f in client.paginate("storage/files"):                     # every page
     print(f["name"])
 
-client.storage.get_files(uploaded["id"])
+current = client.storage.get_files(uploaded["id"])
+client.files.replace_content(uploaded["id"], "q3-v2.pdf", if_match=current["content_etag"])  # a 412 if it changed since
 client.storage.delete_files(uploaded["id"])                    # to trash, can be restored
 client.storage.restore_files(uploaded["id"])
 ```
@@ -121,7 +129,7 @@ Method names follow the HTTP verb and the path (`list_`, `get_`, `create_`,
 
 ## Data client
 
-`flowpydisk.Data` is the second client in this package, for developer accounts and the data API at `https://app.flowpydisk.com/data/v1`. It takes a developer key (`fdd_...`, made in the Data console), shares the transport, retries and errors with `FlowpyDisk`, and is not interchangeable with it.
+`flowpydisk.Data` is the second client in this package, for developer accounts and the data API at `https://app.flowpydisk.com/data/v1` (`/us/data/v1` and `/eu/data/v1` for a key of the US or the EU, chosen for you). It takes a developer key (`fdd_...`, made in the Data console), shares the transport, retries and errors with `FlowpyDisk`, and is not interchangeable with it.
 
 ```python
 import os
@@ -277,6 +285,7 @@ Every refusal raises a subclass of `FlowpyDiskError`:
 | `NotFound` | 404 | Missing, or outside the key's space |
 | `InvalidRequest` | 400, 422 | The call itself was wrong |
 | `LimitExceeded` | 402, 413 | Quota, file size or plan limit |
+| `WrongRegion` | 421 | The key or workspace belongs to another region |
 | `Throttled` | 429 | Too many requests |
 | `ConnectionFailed` | none | No answer came: no connection, a dropped one or a timeout |
 

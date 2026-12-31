@@ -80,7 +80,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         body = json.loads(self._read() or b"{}")
-        SEEN.append({"method": "POST", "path": self.path, "body": body})
+        SEEN.append({"method": "POST", "path": self.path, "body": body, "if_match": self.headers.get("If-Match")})
         base = f"http://127.0.0.1:{self.server.server_address[1]}"
 
         if self.path.endswith("/storage/uploads"):
@@ -315,6 +315,18 @@ def test_replace_content_of_a_small_file_names_its_attempt(client, tmp_path):
     client.files.replace_content("file-9", a_file(tmp_path, 50))
     assert STATE["completed_with"] == {"object_key": "k"}
     assert not posts("/parts")
+
+
+def test_replace_content_checks_the_version_at_both_ends(client, tmp_path):
+    """The bytes are written by the last step, so the check rides there too."""
+    client.files.replace_content("file-9", a_file(tmp_path, 50), if_match="abc")
+    assert [s["if_match"] for s in posts("/content/upload") + posts("/content/complete")] == ['"abc"', '"abc"']
+    assert "if_match" not in STATE["completed_with"]
+
+
+def test_replace_content_without_a_version_sends_no_check(client, tmp_path):
+    client.files.replace_content("file-9", a_file(tmp_path, 50))
+    assert [s["if_match"] for s in posts("/content/upload") + posts("/content/complete")] == [None, None]
 
 
 # -- a bad connection ------------------------------------------------------

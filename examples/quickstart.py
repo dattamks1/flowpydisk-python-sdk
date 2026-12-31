@@ -3,7 +3,7 @@
 
     pip install flowpydisk
     export FLOWPYDISK_API_KEY=fd_…                 # Settings > API keys & webhooks
-    export FLOWPYDISK_BASE_URL=https://app.flowpydisk.com   # or your own
+    export FLOWPYDISK_BASE_URL=http://localhost:8000        # only for a server of your own
     python examples/quickstart.py
 
 Everything below runs against a real instance. Nothing here is pseudocode:
@@ -28,7 +28,7 @@ from pathlib import Path
 
 from flowpydisk import FlowpyDisk, FlowpyDiskError, LimitExceeded, NotFound
 
-BASE_URL = os.environ.get("FLOWPYDISK_BASE_URL", "https://app.flowpydisk.com")
+BASE_URL = os.environ.get("FLOWPYDISK_BASE_URL")  # unset: the address of the region the key is from
 API_KEY = os.environ.get("FLOWPYDISK_API_KEY")
 
 

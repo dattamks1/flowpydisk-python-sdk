@@ -40,6 +40,7 @@ from flowpydisk._errors import (
     TestWorkspaceFull,
     VersionConflict,
     WorkspaceLimit,
+    WrongRegion,
 )
 
 KEY = "fdd_secretkeyvalue123"
@@ -357,6 +358,7 @@ def test_every_batch_carries_a_key_of_its_own_and_its_retries_the_same(srv, monk
         (409, "external_ref_taken", ExternalRefTaken, FlowpyDiskError),
         (409, "version_conflict", VersionConflict, FlowpyDiskError),
         (404, "not_found", NotFound, FlowpyDiskError),
+        (421, "wrong_region", WrongRegion, FlowpyDiskError),
     ],
 )
 def test_error_codes_map_to_typed_exceptions(data, srv, status, code, cls, parent):

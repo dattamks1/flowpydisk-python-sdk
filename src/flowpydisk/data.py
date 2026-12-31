@@ -30,7 +30,7 @@ from typing import Any
 
 import httpx
 
-from ._client import DEFAULT_RETRIES, DEFAULT_TIMEOUT, _HttpClient
+from ._client import DEFAULT_RETRIES, DEFAULT_TIMEOUT, _HttpClient, address_for
 from ._errors import BY_DATA_CODE, BY_STATUS, FlowpyDiskError
 from ._paths import seg
 from ._retry import one_write
@@ -109,9 +109,12 @@ OPERATION_METHODS = {
     "data_create_workspace_backups_download_link": "backups.download_link",
 }
 
-#: Operations only the developer console's sign-in can call, so a key never can.
+#: Operations only the developer console's sign-in can call, so a key never can. The region pass is one, and the
+#: region token is what the console changes that pass for.
 CONSOLE_ONLY = frozenset(
     {
+        "data_create_region_pass",
+        "data_create_region_token",
         "data_create_invites_accept",
         "data_get_invites_mine",
         "data_create_account_owner_transfer",
@@ -805,7 +808,8 @@ class Data(_HttpClient):
         data = Data(api_key="fdd_...")
 
     Not interchangeable with `FlowpyDisk`: an app key (``fd_...``) is refused
-    here and a developer key is refused there.
+    here and a developer key is refused there. With no ``base_url`` it calls
+    the region the key is from, which the key says (``fdd_us_...``).
     """
 
     _MISSING_KEY = "api_key is required. Make a developer key in the developer console."
@@ -814,11 +818,13 @@ class Data(_HttpClient):
         self,
         api_key: str,
         *,
-        base_url: str = DEFAULT_DATA_BASE_URL,
+        base_url: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         retries: int = DEFAULT_RETRIES,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
+        if base_url is None:
+            base_url = address_for(api_key, DEFAULT_DATA_BASE_URL)
         super().__init__(api_key, base_url=base_url, timeout=timeout, retries=retries, transport=transport)
         self._reader: str | None = None
         self._bind()
